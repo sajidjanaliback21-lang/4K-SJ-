@@ -107,18 +107,42 @@ export interface ContinueWatchingItem {
   playUrl?: string;
 }
 
+export type AppCategoryType =
+  | 'direct_apk'
+  | 'play_store'
+  | 'app_store'
+  | 'pc_laptop'
+  | 'roku'
+  | 'smart_tv'
+  | 'fire_tv';
+
 export interface AppDownloadItem {
   id: string;
   name: string;
   logo_url: string;
-  download_url: string;
+  download_url?: string;
+  play_store_url?: string;
+  app_store_url?: string;
+  pc_store_url?: string;
+  windows_store_url?: string;
+  mac_store_url?: string;
+  windows_download_url?: string;
+  mac_download_url?: string;
+  roku_url?: string;
+  smart_tv_url?: string;
+  fire_tv_url?: string;
   downloader_code?: string;
   version?: string;
   description?: string;
+  app_category?: AppCategoryType;
   device_type?: string;
   is_default?: boolean;
+  show_on_main_site?: boolean;
+  visibility_scope?: 'global' | 'main_only' | 'main_and_selected' | 'reseller_exclusive';
   allowed_reseller_ids?: string[];
   order?: number;
   createdAt?: string;
   updatedAt?: string;
 }
+
+

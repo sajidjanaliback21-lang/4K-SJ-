@@ -244,17 +244,33 @@
     },
     "app_downloads": {
       "title": "App Downloads",
-      "description": "Downloadable applications with downloader codes for Android TV, FireStick and Mobile",
+      "description": "Downloadable applications across Play Store, App Store, Direct APK, PC & Mac, Roku, Smart TV (LG/Samsung), and Amazon Fire TV & Vega",
       "type": "object",
       "properties": {
         "name": { "type": "string" },
         "logo_url": { "type": "string" },
         "download_url": { "type": "string" },
+        "play_store_url": { "type": "string" },
+        "app_store_url": { "type": "string" },
+        "pc_store_url": { "type": "string" },
+        "windows_store_url": { "type": "string" },
+        "mac_store_url": { "type": "string" },
+        "windows_download_url": { "type": "string" },
+        "mac_download_url": { "type": "string" },
+        "roku_url": { "type": "string" },
+        "smart_tv_url": { "type": "string" },
+        "fire_tv_url": { "type": "string" },
         "downloader_code": { "type": "string" },
         "version": { "type": "string" },
         "description": { "type": "string" },
+        "app_category": {
+          "type": "string",
+          "enum": ["direct_apk", "play_store", "app_store", "pc_laptop", "roku", "smart_tv", "fire_tv"]
+        },
         "device_type": { "type": "string" },
         "is_default": { "type": "boolean" },
+        "show_on_main_site": { "type": "boolean" },
+        "visibility_scope": { "type": "string", "enum": ["global", "main_only", "main_and_selected", "reseller_exclusive"] },
         "allowed_reseller_ids": {
           "type": "array",
           "items": { "type": "string" }
@@ -263,7 +279,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["name", "download_url"]
+      "required": ["name"]
     }
   },
   "firestore": {

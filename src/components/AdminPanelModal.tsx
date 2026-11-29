@@ -1,11 +1,11 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   X, Settings, Film, Tv, Radio, Users, MessageSquare, Plus, Trash2, Edit2, 
   Save, RefreshCw, Upload, Check, Copy, ExternalLink, Shield, Sparkles, Key, 
   Layers, Globe, CheckCircle2, AlertCircle, Search, Eye, Download, Smartphone, Flame, Loader2,
   BarChart3, Activity, TrendingUp, Calendar, Clock, ArrowUpRight, UserCheck, History, Play, Filter,
-  CheckCircle, ChevronDown, ChevronUp, Zap, Database, Clapperboard
+  CheckCircle, ChevronDown, ChevronUp, Zap, Database, Clapperboard, Laptop, Monitor
 } from 'lucide-react';
 import { doc, setDoc, addDoc, updateDoc, deleteDoc, collection } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -158,6 +158,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     name: string;
     poster_url: string;
     available_for_resellers: boolean;
+    featured_on_home?: boolean;
     channels: Array<{ 
       name: string; 
       play_url: string; 
@@ -173,7 +174,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     name: '',
     poster_url: '',
     available_for_resellers: true,
-    channels: [{ name: 'Urdu', play_url: '', is_embed: false, is_mpd: false, is_webpage: false, sandbox_disabled: false, iframe_cropping: false, show_live_viewer_count: false }]
+    featured_on_home: false,
+    channels: [{ name: 'Urdu', play_url: '', is_embed: false, is_mpd: false, is_webpage: false, sandbox_disabled: false, iframe_cropping: false, show_live_viewer_count: false, drm_license_url: '' }]
   });
 
   // Reseller Form State
@@ -195,20 +197,209 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   });
 
   // App Downloads Form State
+  type AdminAppCategory = 'direct_apk' | 'play_store' | 'app_store' | 'pc_laptop' | 'roku' | 'smart_tv' | 'fire_tv';
+  type StoreFieldKey =
+    | 'universal'
+    | 'play_store_url'
+    | 'app_store_url'
+    | 'windows_store_url'
+    | 'mac_store_url'
+    | 'roku_url'
+    | 'smart_tv_url'
+    | 'fire_tv_url';
+
   const [editingAppId, setEditingAppId] = useState<string | null>(null);
   const [appForm, setAppForm] = useState({
     name: '',
     logo_url: '',
     download_url: '',
+    play_store_url: '',
+    app_store_url: '',
+    pc_store_url: '',
+    windows_store_url: '',
+    mac_store_url: '',
+    windows_download_url: '',
+    mac_download_url: '',
+    roku_url: '',
+    smart_tv_url: '',
+    fire_tv_url: '',
     downloader_code: '',
     version: '',
     description: '',
+    app_category: 'direct_apk' as AdminAppCategory,
     device_type: 'android_tv',
     is_default: true,
+    visibility_scope: 'global' as 'global' | 'main_only' | 'main_and_selected' | 'reseller_exclusive',
     allowed_reseller_ids: [] as string[]
   });
   const [isSavingApp, setIsSavingApp] = useState(false);
   const [appSaveMsg, setAppSaveMsg] = useState<string | null>(null);
+  const [appFormError, setAppFormError] = useState<string | null>(null);
+  const [appFilterPortal, setAppFilterPortal] = useState<string>('all'); // 'all' | 'main' | resellerId
+  const [appFilterCategory, setAppFilterCategory] = useState<'all' | AdminAppCategory>('all');
+  const [confirmDeleteAppId, setConfirmDeleteAppId] = useState<string | null>(null);
+
+  // Universal Store Metadata Auto-Fetch State (Play Store, App/Mac Store, Microsoft Store, Roku, Smart TV, Fire TV)
+  const [quickStoreUrl, setQuickStoreUrl] = useState('');
+  const [fetchingStoreMeta, setFetchingStoreMeta] = useState<StoreFieldKey | null>(null);
+  const [storeFetchStatus, setStoreFetchStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const lastFetchedUrlRef = useRef<string>('');
+
+  const isSupportedStoreUrl = (rawUrl: string): boolean => {
+    const u = rawUrl.trim();
+    if (!u || u.length < 15) return false;
+    try {
+      const parsed = new URL(u);
+      const h = parsed.hostname.toLowerCase();
+      if (h === 'play.google.com') return /id=[a-zA-Z0-9._-]+/i.test(parsed.search);
+      if (h === 'apps.apple.com' || h === 'itunes.apple.com') return /id\d{5,15}/i.test(parsed.pathname + parsed.search);
+      if (h === 'apps.microsoft.com' || h === 'www.microsoft.com' || h === 'microsoft.com') {
+        return /\/(?:detail|productId|p\/[^/]+)\/[A-Z0-9]{10,16}|\/(?:9[A-Z0-9]{11}|XP[A-Z0-9]{10,14})/i.test(parsed.pathname + parsed.search);
+      }
+      if (h === 'channelstore.roku.com') return /\/details\/[a-zA-Z0-9_-]+/i.test(parsed.pathname);
+      if (h === 'us.lgappstv.com' || h === 'lgappstv.com' || /^[a-z]{2}\.lgappstv\.com$/.test(h) || h === 'www.lg.com' || h === 'lg.com') {
+        return parsed.pathname.length > 4 || parsed.search.includes('appId=');
+      }
+      if (h === 'galaxystore.samsung.com' || h === 'apps.samsung.com' || h === 'www.samsung.com' || h === 'samsung.com') {
+        return parsed.pathname.length > 4;
+      }
+      if (/^(www\.)?amazon\.(com|co\.uk|de|ca|in|fr|es|it|ae|sa|com\.au|co\.jp)$/.test(h)) {
+        return /\/(?:dp|gp\/product|gp\/aw\/d)\/[A-Z0-9]{10}/i.test(parsed.pathname);
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleFetchStoreMetadata = async (
+    rawUrl: string,
+    sourceKey: StoreFieldKey,
+    forceOverwrite = false
+  ) => {
+    const url = rawUrl.trim();
+    if (!url) return;
+    if (!forceOverwrite && lastFetchedUrlRef.current === url) return;
+
+    setFetchingStoreMeta(sourceKey);
+    setStoreFetchStatus(null);
+    lastFetchedUrlRef.current = url;
+
+    try {
+      const res = await fetch(`/api/fetch-store-metadata?url=${encodeURIComponent(url)}`);
+      const data = await res.json();
+      if (!res.ok) {
+        setStoreFetchStatus({
+          type: 'error',
+          message: data?.error || 'Could not fetch details from store link.'
+        });
+        return;
+      }
+
+      // If admin explicitly pasted into Windows Store or Mac Store field, keep category as pc_laptop
+      const isPcSpecificSource = sourceKey === 'windows_store_url' || sourceKey === 'mac_store_url';
+      const detectedStore: AdminAppCategory = isPcSpecificSource
+        ? 'pc_laptop'
+        : ((data.store || 'play_store') as AdminAppCategory);
+
+      const targetField = isPcSpecificSource
+        ? sourceKey
+        : (data.targetField as
+            | 'play_store_url'
+            | 'app_store_url'
+            | 'windows_store_url'
+            | 'mac_store_url'
+            | 'roku_url'
+            | 'smart_tv_url'
+            | 'fire_tv_url'
+            | undefined);
+
+      setAppForm((prev) => {
+        const nextCategory: AdminAppCategory =
+          sourceKey === 'universal' ||
+          isPcSpecificSource ||
+          (prev.app_category === 'direct_apk' && !prev.download_url.trim())
+            ? detectedStore
+            : prev.app_category;
+
+        const derivedDevice =
+          nextCategory === 'pc_laptop'
+            ? 'windows'
+            : nextCategory === 'app_store'
+            ? 'ios'
+            : nextCategory === 'roku'
+            ? 'roku'
+            : nextCategory === 'smart_tv'
+            ? 'smart_tv'
+            : nextCategory === 'fire_tv'
+            ? 'fire_tv'
+            : nextCategory === 'play_store'
+            ? 'mobile'
+            : prev.device_type;
+
+        return {
+          ...prev,
+          ...(targetField && (!prev[targetField]?.trim() || sourceKey === 'universal') ? { [targetField]: url } : {}),
+          name: forceOverwrite || !prev.name.trim() ? data.name || prev.name : prev.name,
+          logo_url: forceOverwrite || !prev.logo_url.trim() ? data.logo_url || prev.logo_url : prev.logo_url,
+          description:
+            forceOverwrite || !prev.description.trim()
+              ? data.description || prev.description
+              : prev.description,
+          version: forceOverwrite || !prev.version.trim() ? data.version || prev.version : prev.version,
+          app_category: nextCategory,
+          device_type: derivedDevice,
+        };
+      });
+
+      setStoreFetchStatus({
+        type: 'success',
+        message: `Auto-fetched logo & details from ${
+          sourceKey === 'mac_store_url' ? 'Mac App Store' : data.storeLabel || 'Official Store'
+        }!`
+      });
+    } catch {
+      setStoreFetchStatus({
+        type: 'error',
+        message: 'Network error while fetching store details.'
+      });
+    } finally {
+      setFetchingStoreMeta(null);
+    }
+  };
+
+  // Auto-trigger metadata fetch when a valid official store link is pasted into ANY store field
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'apps') return;
+    const candidates: { url: string; key: StoreFieldKey }[] = [
+      { url: quickStoreUrl.trim(), key: 'universal' },
+      { url: appForm.play_store_url.trim(), key: 'play_store_url' },
+      { url: appForm.app_store_url.trim(), key: 'app_store_url' },
+      { url: appForm.windows_store_url.trim(), key: 'windows_store_url' },
+      { url: appForm.mac_store_url.trim(), key: 'mac_store_url' },
+      { url: appForm.roku_url.trim(), key: 'roku_url' },
+      { url: appForm.smart_tv_url.trim(), key: 'smart_tv_url' },
+      { url: appForm.fire_tv_url.trim(), key: 'fire_tv_url' },
+    ];
+    const match = candidates.find((c) => c.url && c.url !== lastFetchedUrlRef.current && isSupportedStoreUrl(c.url));
+    if (!match) return;
+
+    const timer = setTimeout(() => {
+      handleFetchStoreMetadata(match.url, match.key, match.key === 'universal');
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [
+    quickStoreUrl,
+    appForm.play_store_url,
+    appForm.app_store_url,
+    appForm.windows_store_url,
+    appForm.mac_store_url,
+    appForm.roku_url,
+    appForm.smart_tv_url,
+    appForm.fire_tv_url,
+    isOpen,
+    activeTab
+  ]);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -515,7 +706,20 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       alert('Please fill Event Name and Poster URL');
       return;
     }
-    const validChannels = liveEventForm.channels.filter(ch => ch.play_url && ch.play_url.trim() !== '');
+    const validChannels = liveEventForm.channels
+      .filter((ch) => ch.play_url && ch.play_url.trim() !== '')
+      .map((ch) => ({
+        name: ch.name || 'Server',
+        play_url: ch.play_url.trim(),
+        is_embed: !!ch.is_embed,
+        is_mpd: !!ch.is_mpd,
+        is_webpage: !!ch.is_embed || !!ch.is_webpage,
+        sandbox_disabled: !!ch.sandbox_disabled,
+        iframe_cropping: !!ch.iframe_cropping,
+        show_live_viewer_count: !!ch.show_live_viewer_count,
+        drm_license_url: ch.drm_license_url || ''
+      }));
+
     if (validChannels.length === 0) {
       alert('Please add at least one channel with a stream link.');
       return;
@@ -527,6 +731,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           poster_url: liveEventForm.poster_url,
           channels: validChannels,
           available_for_resellers: liveEventForm.available_for_resellers !== false,
+          featured_on_home: !!liveEventForm.featured_on_home,
           updatedAt: new Date().toISOString()
         });
         setEditingLiveEventId(null);
@@ -536,6 +741,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           poster_url: liveEventForm.poster_url,
           channels: validChannels,
           available_for_resellers: liveEventForm.available_for_resellers !== false,
+          featured_on_home: !!liveEventForm.featured_on_home,
           createdAt: new Date().toISOString()
         });
       }
@@ -543,7 +749,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         name: '',
         poster_url: '',
         available_for_resellers: true,
-        channels: [{ name: 'Urdu', play_url: '', is_embed: false, is_mpd: false, is_webpage: false, sandbox_disabled: false, iframe_cropping: false, show_live_viewer_count: false }]
+        featured_on_home: false,
+        channels: [{ name: 'Urdu', play_url: '', is_embed: false, is_mpd: false, is_webpage: false, sandbox_disabled: false, iframe_cropping: false, show_live_viewer_count: false, drm_license_url: '' }]
       });
       alert(editingLiveEventId ? 'Live Event updated!' : 'Live Event added!');
     } catch (err: any) {
@@ -557,9 +764,20 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       name: event.name || '',
       poster_url: event.poster_url || '',
       available_for_resellers: event.available_for_resellers !== false,
+      featured_on_home: !!event.featured_on_home,
       channels: Array.isArray(event.channels) && event.channels.length > 0 
-        ? event.channels 
-        : [{ name: 'Urdu', play_url: '', is_embed: false, is_mpd: false, is_webpage: false, sandbox_disabled: false, iframe_cropping: false, show_live_viewer_count: false }]
+        ? event.channels.map((c: any) => ({
+            name: c.name || 'Server',
+            play_url: c.play_url || '',
+            is_embed: c.is_embed !== undefined ? !!c.is_embed : (c.is_webpage !== undefined ? !!c.is_webpage : false),
+            is_mpd: !!c.is_mpd,
+            is_webpage: c.is_webpage !== undefined ? !!c.is_webpage : (c.is_embed !== undefined ? !!c.is_embed : false),
+            sandbox_disabled: !!c.sandbox_disabled,
+            iframe_cropping: !!c.iframe_cropping,
+            show_live_viewer_count: !!c.show_live_viewer_count,
+            drm_license_url: c.drm_license_url || ''
+          }))
+        : [{ name: 'Urdu', play_url: '', is_embed: false, is_mpd: false, is_webpage: false, sandbox_disabled: false, iframe_cropping: false, show_live_viewer_count: false, drm_license_url: '' }]
     });
   };
 
@@ -670,92 +888,343 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     }));
   };
 
+  // Helper: Resolve app visibility scope (handles legacy docs smoothly)
+  const getAppVisibilityScope = (app: any): 'global' | 'main_only' | 'main_and_selected' | 'reseller_exclusive' => {
+    if (app.visibility_scope) return app.visibility_scope;
+    if (app.show_on_main_site === false) return 'reseller_exclusive';
+    if (app.is_default !== false) return 'global';
+    const allowed = Array.isArray(app.allowed_reseller_ids) ? app.allowed_reseller_ids : [];
+    return allowed.length > 0 ? 'main_and_selected' : 'main_only';
+  };
+
+  // Helper: Resolve app category (handles legacy docs smoothly)
+  const getAppCategory = (app: any): AdminAppCategory => {
+    if (
+      app.app_category === 'pc_laptop' ||
+      app.app_category === 'play_store' ||
+      app.app_category === 'app_store' ||
+      app.app_category === 'roku' ||
+      app.app_category === 'smart_tv' ||
+      app.app_category === 'fire_tv' ||
+      app.app_category === 'direct_apk'
+    ) {
+      return app.app_category;
+    }
+    if (app.roku_url && app.roku_url.trim() !== '') return 'roku';
+    if (app.smart_tv_url && app.smart_tv_url.trim() !== '') return 'smart_tv';
+    if (app.fire_tv_url && app.fire_tv_url.trim() !== '') return 'fire_tv';
+    if (
+      app.device_type === 'windows' ||
+      app.device_type === 'pc' ||
+      app.device_type === 'mac' ||
+      (app.pc_store_url && app.pc_store_url.trim() !== '') ||
+      (app.windows_store_url && app.windows_store_url.trim() !== '') ||
+      (app.mac_store_url && app.mac_store_url.trim() !== '') ||
+      (app.windows_download_url && app.windows_download_url.trim() !== '') ||
+      (app.mac_download_url && app.mac_download_url.trim() !== '')
+    ) {
+      return 'pc_laptop';
+    }
+    if (
+      app.device_type === 'ios' ||
+      (app.app_store_url && app.app_store_url.trim() !== '' && (!app.download_url || app.download_url.trim() === ''))
+    ) {
+      return 'app_store';
+    }
+    if (app.play_store_url && app.play_store_url.trim() !== '' && (!app.download_url || app.download_url.trim() === '')) {
+      return 'play_store';
+    }
+    return 'direct_apk';
+  };
+
+  // Helper: Check if an app is assigned/visible to a specific reseller
+  const doesAppMatchReseller = (app: any, reseller: any, includeGlobal = false): boolean => {
+    const scope = getAppVisibilityScope(app);
+    if (scope === 'main_only') return false;
+    if (scope === 'global') return includeGlobal;
+    const allowed = Array.isArray(app.allowed_reseller_ids) ? app.allowed_reseller_ids : [];
+    const resId = String(reseller.id || '').trim().toLowerCase();
+    const resSub = String(reseller.subdomain || '').trim().toLowerCase();
+    const resName = String(reseller.brand_name || '').trim().toLowerCase();
+    return allowed.some((id: string) => {
+      const clean = String(id || '').trim().toLowerCase();
+      return clean === 'all' || (resId && clean === resId) || (resSub && clean === resSub) || (resName && clean === resName);
+    });
+  };
+
+  // Quick jump from Resellers Tab -> Manage Apps exclusively for that reseller
+  const handleManageResellerApps = (reseller: any) => {
+    const ids = [reseller.id, reseller.subdomain].filter(Boolean) as string[];
+    setEditingAppId(null);
+    setAppFormError(null);
+    setStoreFetchStatus(null);
+    setQuickStoreUrl('');
+    lastFetchedUrlRef.current = '';
+    setAppFilterPortal(reseller.id);
+    setAppFilterCategory('all');
+    setAppForm({
+      name: '',
+      logo_url: '',
+      download_url: '',
+      play_store_url: '',
+      app_store_url: '',
+      pc_store_url: '',
+      windows_store_url: '',
+      mac_store_url: '',
+      windows_download_url: '',
+      mac_download_url: '',
+      roku_url: '',
+      smart_tv_url: '',
+      fire_tv_url: '',
+      downloader_code: '',
+      version: '',
+      description: '',
+      app_category: 'direct_apk',
+      device_type: 'android_tv',
+      is_default: false,
+      visibility_scope: 'reseller_exclusive',
+      allowed_reseller_ids: ids
+    });
+    setActiveTab('apps');
+  };
+
   // App Downloads CRUD
   const handleSaveApp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!appForm.name.trim() || !appForm.download_url.trim()) {
-      alert('Please provide both Application Name and Download URL.');
+    setAppFormError(null);
+
+    const cleanName = appForm.name.trim();
+    const cleanDownloadUrl = appForm.download_url.trim();
+    const cleanPlayStoreUrl = appForm.play_store_url.trim();
+    const cleanAppStoreUrl = appForm.app_store_url.trim();
+    const cleanWindowsStoreUrl = appForm.windows_store_url.trim();
+    const cleanMacStoreUrl = appForm.mac_store_url.trim();
+    const cleanWindowsDownloadUrl = appForm.windows_download_url.trim();
+    const cleanMacDownloadUrl = appForm.mac_download_url.trim();
+    const cleanPcStoreUrl = cleanWindowsStoreUrl || cleanMacStoreUrl || appForm.pc_store_url.trim();
+    const cleanRokuUrl = appForm.roku_url.trim();
+    const cleanSmartTvUrl = appForm.smart_tv_url.trim();
+    const cleanFireTvUrl = appForm.fire_tv_url.trim();
+    const cleanCode = appForm.downloader_code.trim();
+
+    if (!cleanName) {
+      setAppFormError('Please enter an Application Name.');
       return;
     }
+    if (
+      !cleanDownloadUrl &&
+      !cleanPlayStoreUrl &&
+      !cleanAppStoreUrl &&
+      !cleanWindowsStoreUrl &&
+      !cleanMacStoreUrl &&
+      !cleanWindowsDownloadUrl &&
+      !cleanMacDownloadUrl &&
+      !cleanRokuUrl &&
+      !cleanSmartTvUrl &&
+      !cleanFireTvUrl &&
+      !cleanCode
+    ) {
+      setAppFormError('Please provide at least one store link, direct download link (.APK/.EXE/.DMG), or Downloader Code.');
+      return;
+    }
+    if (
+      (appForm.visibility_scope === 'reseller_exclusive' || appForm.visibility_scope === 'main_and_selected') &&
+      appForm.allowed_reseller_ids.length === 0
+    ) {
+      setAppFormError('Please select at least one reseller for this visibility mode.');
+      return;
+    }
+
+    const derivedIsDefault = appForm.visibility_scope === 'global';
+    const derivedShowOnMain = appForm.visibility_scope !== 'reseller_exclusive';
+    const derivedAllowedIds =
+      appForm.visibility_scope === 'global' || appForm.visibility_scope === 'main_only'
+        ? []
+        : appForm.allowed_reseller_ids;
+    const derivedDeviceType =
+      appForm.app_category === 'pc_laptop'
+        ? 'windows'
+        : appForm.app_category === 'app_store'
+        ? 'ios'
+        : appForm.app_category === 'roku'
+        ? 'roku'
+        : appForm.app_category === 'smart_tv'
+        ? 'smart_tv'
+        : appForm.app_category === 'fire_tv'
+        ? 'fire_tv'
+        : appForm.app_category === 'play_store'
+        ? 'mobile'
+        : appForm.device_type || 'android_tv';
+
+    const payload = {
+      name: cleanName,
+      logo_url: appForm.logo_url.trim(),
+      download_url: cleanDownloadUrl,
+      play_store_url: cleanPlayStoreUrl,
+      app_store_url: cleanAppStoreUrl,
+      pc_store_url: cleanPcStoreUrl,
+      windows_store_url: cleanWindowsStoreUrl,
+      mac_store_url: cleanMacStoreUrl,
+      windows_download_url: cleanWindowsDownloadUrl,
+      mac_download_url: cleanMacDownloadUrl,
+      roku_url: cleanRokuUrl,
+      smart_tv_url: cleanSmartTvUrl,
+      fire_tv_url: cleanFireTvUrl,
+      downloader_code: cleanCode,
+      version: appForm.version.trim(),
+      description: appForm.description.trim(),
+      app_category: appForm.app_category,
+      device_type: derivedDeviceType,
+      is_default: derivedIsDefault,
+      show_on_main_site: derivedShowOnMain,
+      visibility_scope: appForm.visibility_scope,
+      allowed_reseller_ids: derivedAllowedIds,
+      updatedAt: new Date().toISOString()
+    };
+
     setIsSavingApp(true);
     try {
       if (editingAppId) {
-        await updateDoc(doc(db, 'app_downloads', editingAppId), {
-          ...appForm,
-          name: appForm.name.trim(),
-          download_url: appForm.download_url.trim(),
-          downloader_code: appForm.downloader_code.trim(),
-          updatedAt: new Date().toISOString()
-        });
+        await updateDoc(doc(db, 'app_downloads', editingAppId), payload);
         setAppSaveMsg('Application updated successfully!');
       } else {
         await addDoc(collection(db, 'app_downloads'), {
-          ...appForm,
-          name: appForm.name.trim(),
-          download_url: appForm.download_url.trim(),
-          downloader_code: appForm.downloader_code.trim(),
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
+          ...payload,
+          createdAt: new Date().toISOString()
         });
         setAppSaveMsg('Application added successfully!');
       }
       setTimeout(() => setAppSaveMsg(null), 3000);
+
+      // Preserve reseller_exclusive selection when adding multiple apps (8-10 apps) for the same reseller
+      const keepScope = !editingAppId && appForm.visibility_scope === 'reseller_exclusive';
+      const keptResellerIds = keepScope ? appForm.allowed_reseller_ids : [];
+
       setEditingAppId(null);
+      setStoreFetchStatus(null);
+      setQuickStoreUrl('');
+      lastFetchedUrlRef.current = '';
       setAppForm({
         name: '',
         logo_url: '',
         download_url: '',
+        play_store_url: '',
+        app_store_url: '',
+        pc_store_url: '',
+        windows_store_url: '',
+        mac_store_url: '',
+        windows_download_url: '',
+        mac_download_url: '',
+        roku_url: '',
+        smart_tv_url: '',
+        fire_tv_url: '',
         downloader_code: '',
         version: '',
         description: '',
+        app_category: 'direct_apk',
         device_type: 'android_tv',
-        is_default: true,
-        allowed_reseller_ids: []
+        is_default: !keepScope,
+        visibility_scope: keepScope ? 'reseller_exclusive' : 'global',
+        allowed_reseller_ids: keptResellerIds
       });
     } catch (err: any) {
       console.error('Error saving app download:', err);
-      alert('Failed to save application: ' + err.message);
+      setAppFormError('Failed to save application: ' + err.message);
     } finally {
       setIsSavingApp(false);
     }
   };
 
   const handleEditApp = (app: any) => {
+    const scope = getAppVisibilityScope(app);
+    const cat = getAppCategory(app);
+    const legacyPcStore = (app.pc_store_url || '').trim();
+    const isLegacyMacStore = /apple\.com/i.test(legacyPcStore);
+    const resolvedWinStore = (app.windows_store_url || (!isLegacyMacStore ? legacyPcStore : '')).trim();
+    const resolvedMacStore = (app.mac_store_url || (isLegacyMacStore ? legacyPcStore : '')).trim();
+
+    const legacyDirect = cat === 'pc_laptop' ? (app.download_url || '').trim() : '';
+    const isLegacyDmg = /\.(dmg|pkg)(\?.*)?$/i.test(legacyDirect);
+    const resolvedWinExe = (app.windows_download_url || (!isLegacyDmg ? legacyDirect : '')).trim();
+    const resolvedMacDmg = (app.mac_download_url || (isLegacyDmg ? legacyDirect : '')).trim();
+
+    setAppFormError(null);
+    setStoreFetchStatus(null);
+    setQuickStoreUrl('');
+    lastFetchedUrlRef.current =
+      app.play_store_url ||
+      app.app_store_url ||
+      resolvedWinStore ||
+      resolvedMacStore ||
+      app.roku_url ||
+      app.smart_tv_url ||
+      app.fire_tv_url ||
+      '';
     setEditingAppId(app.id);
     setAppForm({
       name: app.name || '',
       logo_url: app.logo_url || '',
-      download_url: app.download_url || '',
+      download_url: cat === 'pc_laptop' ? '' : (app.download_url || ''),
+      play_store_url: app.play_store_url || '',
+      app_store_url: app.app_store_url || '',
+      pc_store_url: app.pc_store_url || '',
+      windows_store_url: resolvedWinStore,
+      mac_store_url: resolvedMacStore,
+      windows_download_url: resolvedWinExe,
+      mac_download_url: resolvedMacDmg,
+      roku_url: app.roku_url || '',
+      smart_tv_url: app.smart_tv_url || '',
+      fire_tv_url: app.fire_tv_url || '',
       downloader_code: app.downloader_code || '',
       version: app.version || '',
       description: app.description || '',
-      device_type: app.device_type || 'android_tv',
-      is_default: app.is_default !== false,
+      app_category: cat,
+      device_type: app.device_type || (cat === 'pc_laptop' ? 'windows' : cat === 'app_store' ? 'ios' : 'android_tv'),
+      is_default: scope === 'global',
+      visibility_scope: scope,
       allowed_reseller_ids: Array.isArray(app.allowed_reseller_ids) ? app.allowed_reseller_ids : []
     });
   };
 
   const handleDeleteApp = async (appId: string) => {
-    if (!confirm('Are you sure you want to delete this application?')) return;
     try {
       await deleteDoc(doc(db, 'app_downloads', appId));
+      setConfirmDeleteAppId(null);
+      setAppSaveMsg('Application deleted.');
+      setTimeout(() => setAppSaveMsg(null), 2500);
     } catch (err: any) {
       console.error('Error deleting application:', err);
-      alert('Failed to delete application: ' + err.message);
+      setAppFormError('Failed to delete application: ' + err.message);
     }
   };
 
   const handleCancelEditApp = () => {
     setEditingAppId(null);
+    setAppFormError(null);
+    setStoreFetchStatus(null);
+    setQuickStoreUrl('');
+    lastFetchedUrlRef.current = '';
     setAppForm({
       name: '',
       logo_url: '',
       download_url: '',
+      play_store_url: '',
+      app_store_url: '',
+      pc_store_url: '',
+      windows_store_url: '',
+      mac_store_url: '',
+      windows_download_url: '',
+      mac_download_url: '',
+      roku_url: '',
+      smart_tv_url: '',
+      fire_tv_url: '',
       downloader_code: '',
       version: '',
       description: '',
+      app_category: 'direct_apk',
       device_type: 'android_tv',
       is_default: true,
+      visibility_scope: 'global',
       allowed_reseller_ids: []
     });
   };
@@ -2301,6 +2770,31 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   </div>
                 </div>
 
+                {/* 1-Click Feature on Home Screen Toggle */}
+                <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-gradient-to-r from-rose-950/40 via-slate-900/60 to-amber-950/30 border border-white/10">
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={!!liveEventForm.featured_on_home}
+                      onChange={(e) => setLiveEventForm({ ...liveEventForm, featured_on_home: e.target.checked })}
+                      className="w-4 h-4 accent-amber-500 rounded"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <Sparkles size={14} className="text-amber-400 animate-pulse" />
+                      <span className="text-xs font-bold text-white">Feature on Home Screen (Show Above Trending)</span>
+                    </div>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={liveEventForm.available_for_resellers !== false}
+                      onChange={(e) => setLiveEventForm({ ...liveEventForm, available_for_resellers: e.target.checked })}
+                      className="w-3.5 h-3.5 accent-rose-500 rounded"
+                    />
+                    <span className="text-xs text-white/70">Available for Resellers</span>
+                  </label>
+                </div>
+
                 {/* Multi Channels */}
                 <div className="p-4 rounded-xl bg-black/50 border border-white/10 space-y-3">
                   <div className="flex items-center justify-between">
@@ -2314,7 +2808,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           ...liveEventForm,
                           channels: [
                             ...liveEventForm.channels,
-                            { name: `Server ${liveEventForm.channels.length + 1}`, play_url: '', is_embed: false, is_mpd: false, is_webpage: false, sandbox_disabled: false, iframe_cropping: false, show_live_viewer_count: false }
+                            { name: `Server ${liveEventForm.channels.length + 1}`, play_url: '', is_embed: false, is_mpd: false, is_webpage: false, sandbox_disabled: false, iframe_cropping: false, show_live_viewer_count: false, drm_license_url: '' }
                           ]
                         });
                       }}
@@ -2368,21 +2862,23 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         </div>
 
                         {/* Channel Options */}
-                        <div className="flex flex-wrap gap-3 text-[11px] text-white/60">
-                          <label className="flex items-center gap-1.5 cursor-pointer">
+                        <div className="flex flex-wrap items-center gap-3 text-[11px] text-white/70 pt-1">
+                          <label className="flex items-center gap-1.5 cursor-pointer hover:text-white">
                             <input
                               type="checkbox"
                               checked={!!ch.is_embed}
                               onChange={(e) => {
                                 const updated = [...liveEventForm.channels];
                                 updated[idx].is_embed = e.target.checked;
+                                updated[idx].is_webpage = e.target.checked;
                                 setLiveEventForm({ ...liveEventForm, channels: updated });
                               }}
-                              className="w-3 h-3 accent-rose-500"
+                              className="w-3.5 h-3.5 accent-rose-500 rounded"
                             />
                             <span>Embed / Webpage</span>
                           </label>
-                          <label className="flex items-center gap-1.5 cursor-pointer">
+
+                          <label className="flex items-center gap-1.5 cursor-pointer hover:text-white">
                             <input
                               type="checkbox"
                               checked={!!ch.is_mpd}
@@ -2391,11 +2887,42 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                 updated[idx].is_mpd = e.target.checked;
                                 setLiveEventForm({ ...liveEventForm, channels: updated });
                               }}
-                              className="w-3 h-3 accent-rose-500"
+                              className="w-3.5 h-3.5 accent-rose-500 rounded"
                             />
                             <span>MPD (Dash)</span>
                           </label>
-                          <label className="flex items-center gap-1.5 cursor-pointer">
+
+                          {/* Crop Video Frame Option (Hide Ads/Headers) */}
+                          <label className="flex items-center gap-1.5 cursor-pointer hover:text-white" title="Crops 90px top frame to hide website banners, headers, and ads">
+                            <input
+                              type="checkbox"
+                              checked={!!ch.iframe_cropping}
+                              onChange={(e) => {
+                                const updated = [...liveEventForm.channels];
+                                updated[idx].iframe_cropping = e.target.checked;
+                                setLiveEventForm({ ...liveEventForm, channels: updated });
+                              }}
+                              className="w-3.5 h-3.5 accent-amber-500 rounded"
+                            />
+                            <span className="text-amber-300 font-semibold">Crop Video (Hide Ads/Headers)</span>
+                          </label>
+
+                          {/* Anti-Ad Sandbox Option (Ads Off) */}
+                          <label className="flex items-center gap-1.5 cursor-pointer hover:text-white" title="Sandbox mode blocks popup ads and unwanted redirects inside iframe streams">
+                            <input
+                              type="checkbox"
+                              checked={!ch.sandbox_disabled}
+                              onChange={(e) => {
+                                const updated = [...liveEventForm.channels];
+                                updated[idx].sandbox_disabled = !e.target.checked;
+                                setLiveEventForm({ ...liveEventForm, channels: updated });
+                              }}
+                              className="w-3.5 h-3.5 accent-emerald-500 rounded"
+                            />
+                            <span className="text-emerald-400 font-semibold">Anti-Ad Sandbox (Ads Off)</span>
+                          </label>
+
+                          <label className="flex items-center gap-1.5 cursor-pointer hover:text-white">
                             <input
                               type="checkbox"
                               checked={!!ch.show_live_viewer_count}
@@ -2404,11 +2931,28 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                 updated[idx].show_live_viewer_count = e.target.checked;
                                 setLiveEventForm({ ...liveEventForm, channels: updated });
                               }}
-                              className="w-3 h-3 accent-rose-500"
+                              className="w-3.5 h-3.5 accent-rose-500 rounded"
                             />
                             <span>Live Viewer Counter</span>
                           </label>
                         </div>
+
+                        {/* Optional DRM License URL when MPD is selected */}
+                        {ch.is_mpd && (
+                          <div className="pt-1.5">
+                            <input
+                              type="text"
+                              placeholder="DRM License URL / ClearKey (Optional for MPD/Dash)"
+                              value={ch.drm_license_url || ''}
+                              onChange={(e) => {
+                                const updated = [...liveEventForm.channels];
+                                updated[idx].drm_license_url = e.target.value;
+                                setLiveEventForm({ ...liveEventForm, channels: updated });
+                              }}
+                              className="w-full px-2.5 py-1.5 bg-slate-900 border border-white/10 rounded-lg text-xs text-white placeholder:text-white/30 outline-none"
+                            />
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -2478,21 +3022,48 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           );
                         })()}
                       </div>
-                      <div className="flex items-center gap-1">
+                      <div className="flex flex-col items-end gap-2 shrink-0">
+                        {/* 1-Click Feature on Home Screen Toggle */}
                         <button
-                          onClick={() => handleEditLiveEventClick(evt)}
-                          className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-white/70 hover:text-rose-400 cursor-pointer"
-                          title="Edit Event"
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            try {
+                              const nextVal = !evt.featured_on_home;
+                              await updateDoc(doc(db, 'live_events', evt.id), {
+                                featured_on_home: nextVal
+                              });
+                            } catch (err: any) {
+                              alert('Failed to update home status: ' + err.message);
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer ${
+                            evt.featured_on_home
+                              ? 'bg-gradient-to-r from-amber-500 to-rose-600 text-white shadow-[0_0_12px_rgba(245,158,11,0.5)] border border-amber-400'
+                              : 'bg-white/5 hover:bg-white/10 text-white/50 hover:text-white border border-white/10'
+                          }`}
+                          title={evt.featured_on_home ? "Active on Home Screen (Click to Unpin)" : "Click to Pin on Home Screen above trending"}
                         >
-                          <Edit2 size={13} />
+                          <Sparkles size={11} className={evt.featured_on_home ? "text-amber-200 animate-pulse" : "text-white/40"} />
+                          <span>{evt.featured_on_home ? "★ ON HOME" : "Pin to Home"}</span>
                         </button>
-                        <button
-                          onClick={() => handleDeleteLiveEventClick(evt.id)}
-                          className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-white/70 hover:text-rose-400 cursor-pointer"
-                          title="Delete Event"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => handleEditLiveEventClick(evt)}
+                            className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-white/70 hover:text-rose-400 cursor-pointer"
+                            title="Edit Event"
+                          >
+                            <Edit2 size={13} />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteLiveEventClick(evt.id)}
+                            className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-white/70 hover:text-rose-400 cursor-pointer"
+                            title="Delete Event"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -2724,6 +3295,17 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
                           <div className="flex items-center gap-1">
                             <button
+                              type="button"
+                              onClick={() => handleManageResellerApps(r)}
+                              className="px-2 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[10px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              title="Add / Manage Separate Apps for this Reseller"
+                            >
+                              <Download size={12} />
+                              <span>
+                                Apps ({appDownloads.filter((a) => doesAppMatchReseller(a, r, false)).length})
+                              </span>
+                            </button>
+                            <button
                               onClick={() => handleEditResellerClick(r)}
                               className="p-1.5 rounded-lg bg-white/5 hover:bg-emerald-500/20 text-white/70 hover:text-emerald-400 cursor-pointer"
                               title="Edit Reseller"
@@ -2877,10 +3459,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <div>
                   <h3 className="text-sm font-black uppercase tracking-wider text-cyan-400 flex items-center gap-2">
                     <Download size={16} />
-                    <span>Manage Applications & Downloader Codes ({appDownloads.length})</span>
+                    <span>Manage Applications &amp; Reseller Apps ({appDownloads.length})</span>
                   </h3>
                   <p className="text-xs text-white/50 mt-0.5">
-                    Post APK download links, custom logos, and FireStick 6-digit Downloader codes for your users & resellers.
+                    Add unlimited Play Store apps, Direct APKs, PC/Laptop software &amp; Downloader codes globally or separately for any reseller.
                   </p>
                 </div>
 
@@ -2898,7 +3480,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
               {/* Form Container */}
               <form onSubmit={handleSaveApp} className="p-4 sm:p-5 rounded-2xl bg-slate-900/60 border border-white/10 space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-2">
                     {editingAppId ? <Edit2 size={14} className="text-amber-400" /> : <Plus size={14} className="text-cyan-400" />}
                     <span>{editingAppId ? 'Edit Application Details' : 'Add New Application'}</span>
@@ -2914,7 +3496,398 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   )}
                 </div>
 
+                {appFormError && (
+                  <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold">
+                    <AlertCircle size={15} className="shrink-0" />
+                    <span>{appFormError}</span>
+                  </div>
+                )}
+
+                {storeFetchStatus && (
+                  <div
+                    className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-semibold ${
+                      storeFetchStatus.type === 'success'
+                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                        : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                    }`}
+                  >
+                    {storeFetchStatus.type === 'success' ? (
+                      <CheckCircle2 size={14} className="shrink-0" />
+                    ) : (
+                      <AlertCircle size={14} className="shrink-0" />
+                    )}
+                    <span>{storeFetchStatus.message}</span>
+                  </div>
+                )}
+
+                {/* Universal 1-Click Store Link Auto-Fill Bar */}
+                <div className="p-3.5 rounded-xl bg-cyan-500/[0.06] border border-cyan-500/25 space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-[11px] font-bold text-cyan-300 uppercase flex items-center gap-1.5">
+                      <Sparkles size={12} />
+                      <span>Smart Auto-Fill: Paste Any Official Store Link</span>
+                    </label>
+                    {fetchingStoreMeta === 'universal' && (
+                      <span className="text-[11px] text-cyan-300 flex items-center gap-1">
+                        <Loader2 size={11} className="animate-spin" />
+                        Fetching Logo &amp; Details...
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="url"
+                      placeholder="Play Store, App Store, Microsoft Store, Mac Store, Roku, LG/Samsung TV, or Amazon Fire TV link..."
+                      value={quickStoreUrl}
+                      onChange={(e) => setQuickStoreUrl(e.target.value)}
+                      className="flex-1 px-3 py-2 bg-black/60 border border-cyan-500/30 rounded-xl text-xs text-white placeholder-white/35 focus:border-cyan-400 focus:outline-none"
+                    />
+                    {quickStoreUrl.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => handleFetchStoreMetadata(quickStoreUrl, 'universal', true)}
+                        disabled={fetchingStoreMeta !== null}
+                        className="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        Auto-Fill
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-white/45">
+                    Link paste karte hi App Name, HD Logo, Description, Category aur Store Link khud fill ho jayega.
+                  </p>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+                  {/* Category Selector */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-cyan-300 uppercase mb-1">
+                      App Category / Column *
+                    </label>
+                    <select
+                      value={appForm.app_category}
+                      onChange={(e) => {
+                        const cat = e.target.value as AdminAppCategory;
+                        setAppForm({
+                          ...appForm,
+                          app_category: cat,
+                          device_type:
+                            cat === 'pc_laptop'
+                              ? 'windows'
+                              : cat === 'app_store'
+                              ? 'ios'
+                              : cat === 'roku'
+                              ? 'roku'
+                              : cat === 'smart_tv'
+                              ? 'smart_tv'
+                              : cat === 'fire_tv'
+                              ? 'fire_tv'
+                              : cat === 'play_store'
+                              ? 'mobile'
+                              : 'android_tv'
+                        });
+                      }}
+                      className="w-full px-3 py-2 bg-black/60 border border-cyan-500/30 rounded-xl text-xs text-white focus:border-cyan-400 focus:outline-none"
+                    >
+                      <option value="direct_apk">Direct APK (Android / TV / FireStick)</option>
+                      <option value="play_store">Play Store (Android)</option>
+                      <option value="app_store">App Store (iPhone / iPad / Apple TV)</option>
+                      <option value="pc_laptop">PC &amp; Mac (Windows / MacBook)</option>
+                      <option value="roku">Roku (Roku TV &amp; Stick)</option>
+                      <option value="smart_tv">Smart TV (LG &amp; Samsung)</option>
+                      <option value="fire_tv">Amazon Fire TV &amp; Vega</option>
+                    </select>
+                  </div>
+
+                  {/* Play Store Link */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-emerald-400 uppercase mb-1 flex items-center justify-between gap-1">
+                      <span className="flex items-center gap-1">
+                        <Play size={11} />
+                        <span>Play Store Link (Auto-Fill)</span>
+                      </span>
+                      {fetchingStoreMeta === 'play_store_url' && (
+                        <Loader2 size={10} className="animate-spin text-emerald-300" />
+                      )}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="url"
+                        placeholder="https://play.google.com/store/apps/details?id=..."
+                        value={appForm.play_store_url}
+                        onChange={(e) => setAppForm({ ...appForm, play_store_url: e.target.value })}
+                        className="flex-1 px-3 py-2 bg-black/60 border border-emerald-500/30 rounded-xl text-xs text-white placeholder-white/30 focus:border-emerald-400 focus:outline-none"
+                      />
+                      {appForm.play_store_url.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => handleFetchStoreMetadata(appForm.play_store_url, 'play_store_url', true)}
+                          disabled={fetchingStoreMeta !== null}
+                          className="px-2.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          Fetch
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Apple App Store Link (iPhone / iOS) */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-sky-400 uppercase mb-1 flex items-center justify-between gap-1">
+                      <span className="flex items-center gap-1">
+                        <Smartphone size={11} />
+                        <span>App Store / iPhone Link (Auto-Fill)</span>
+                      </span>
+                      {fetchingStoreMeta === 'app_store_url' && (
+                        <Loader2 size={10} className="animate-spin text-sky-300" />
+                      )}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="url"
+                        placeholder="https://apps.apple.com/..."
+                        value={appForm.app_store_url}
+                        onChange={(e) => setAppForm({ ...appForm, app_store_url: e.target.value })}
+                        className="flex-1 px-3 py-2 bg-black/60 border border-sky-500/30 rounded-xl text-xs text-white placeholder-white/30 focus:border-sky-400 focus:outline-none"
+                      />
+                      {appForm.app_store_url.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => handleFetchStoreMetadata(appForm.app_store_url, 'app_store_url', true)}
+                          disabled={fetchingStoreMeta !== null}
+                          className="px-2.5 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          Fetch
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Dedicated PC (Windows) & Mac (MacBook) 4-Option Box */}
+                  <div className="sm:col-span-2 lg:col-span-3 p-3.5 rounded-xl bg-indigo-500/[0.06] border border-indigo-400/25 space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-[11px] font-bold text-indigo-300 uppercase flex items-center gap-1.5">
+                        <Laptop size={12} />
+                        <span>PC &amp; Mac Links (Windows Microsoft Store / .EXE &amp; Mac App Store / .DMG)</span>
+                      </span>
+                      <span className="text-[10px] text-white/45">
+                        Ek hi app me Windows aur Mac dono ke Store + Direct links ek saath add karein
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {/* Windows Microsoft Store Link */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-indigo-300 uppercase mb-1 flex items-center justify-between gap-1">
+                          <span>Windows — Microsoft Store (Auto-Fill)</span>
+                          {fetchingStoreMeta === 'windows_store_url' && (
+                            <Loader2 size={10} className="animate-spin text-indigo-300" />
+                          )}
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="url"
+                            placeholder="https://apps.microsoft.com/detail/..."
+                            value={appForm.windows_store_url}
+                            onChange={(e) => setAppForm({ ...appForm, windows_store_url: e.target.value })}
+                            className="flex-1 px-3 py-2 bg-black/60 border border-indigo-500/30 rounded-xl text-xs text-white placeholder-white/30 focus:border-indigo-400 focus:outline-none"
+                          />
+                          {appForm.windows_store_url.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => handleFetchStoreMetadata(appForm.windows_store_url, 'windows_store_url', true)}
+                              disabled={fetchingStoreMeta !== null}
+                              className="px-2.5 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              Fetch
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Mac App Store Link */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-sky-300 uppercase mb-1 flex items-center justify-between gap-1">
+                          <span>Mac — Mac App Store (Auto-Fill)</span>
+                          {fetchingStoreMeta === 'mac_store_url' && (
+                            <Loader2 size={10} className="animate-spin text-sky-300" />
+                          )}
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="url"
+                            placeholder="https://apps.apple.com/us/app/... (MacBook)"
+                            value={appForm.mac_store_url}
+                            onChange={(e) => setAppForm({ ...appForm, mac_store_url: e.target.value })}
+                            className="flex-1 px-3 py-2 bg-black/60 border border-sky-500/30 rounded-xl text-xs text-white placeholder-white/30 focus:border-sky-400 focus:outline-none"
+                          />
+                          {appForm.mac_store_url.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => handleFetchStoreMetadata(appForm.mac_store_url, 'mac_store_url', true)}
+                              disabled={fetchingStoreMeta !== null}
+                              className="px-2.5 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              Fetch
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Windows Direct .EXE Download Link */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-cyan-300 uppercase mb-1 flex items-center gap-1">
+                          <Download size={11} />
+                          <span>Windows — Direct Download (.EXE)</span>
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="url"
+                            placeholder="https://example.com/setup.exe"
+                            value={appForm.windows_download_url}
+                            onChange={(e) => setAppForm({ ...appForm, windows_download_url: e.target.value })}
+                            className="flex-1 px-3 py-2 bg-black/60 border border-cyan-500/30 rounded-xl text-xs text-white placeholder-white/30 focus:border-cyan-400 focus:outline-none"
+                          />
+                          {appForm.windows_download_url.trim() && (
+                            <a
+                              href={appForm.windows_download_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-cyan-300 border border-white/10 shrink-0"
+                              title="Test Windows .EXE Link"
+                            >
+                              <ExternalLink size={14} />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Mac Direct .DMG Download Link */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-teal-300 uppercase mb-1 flex items-center gap-1">
+                          <Download size={11} />
+                          <span>Mac — Direct Download (.DMG)</span>
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="url"
+                            placeholder="https://example.com/app-mac.dmg"
+                            value={appForm.mac_download_url}
+                            onChange={(e) => setAppForm({ ...appForm, mac_download_url: e.target.value })}
+                            className="flex-1 px-3 py-2 bg-black/60 border border-teal-500/30 rounded-xl text-xs text-white placeholder-white/30 focus:border-teal-400 focus:outline-none"
+                          />
+                          {appForm.mac_download_url.trim() && (
+                            <a
+                              href={appForm.mac_download_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-teal-300 border border-white/10 shrink-0"
+                              title="Test Mac .DMG Link"
+                            >
+                              <ExternalLink size={14} />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Roku Channel Store Link */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-purple-300 uppercase mb-1 flex items-center justify-between gap-1">
+                      <span className="flex items-center gap-1">
+                        <Tv size={11} />
+                        <span>Roku Store Link (Auto-Fill)</span>
+                      </span>
+                      {fetchingStoreMeta === 'roku_url' && (
+                        <Loader2 size={10} className="animate-spin text-purple-300" />
+                      )}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="url"
+                        placeholder="https://channelstore.roku.com/details/..."
+                        value={appForm.roku_url}
+                        onChange={(e) => setAppForm({ ...appForm, roku_url: e.target.value })}
+                        className="flex-1 px-3 py-2 bg-black/60 border border-purple-500/30 rounded-xl text-xs text-white placeholder-white/30 focus:border-purple-400 focus:outline-none"
+                      />
+                      {appForm.roku_url.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => handleFetchStoreMetadata(appForm.roku_url, 'roku_url', true)}
+                          disabled={fetchingStoreMeta !== null}
+                          className="px-2.5 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border border-purple-500/30 text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          Fetch
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Smart TV (LG & Samsung) Link */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-rose-300 uppercase mb-1 flex items-center justify-between gap-1">
+                      <span className="flex items-center gap-1">
+                        <Monitor size={11} />
+                        <span>Smart TV LG/Samsung Link (Auto-Fill)</span>
+                      </span>
+                      {fetchingStoreMeta === 'smart_tv_url' && (
+                        <Loader2 size={10} className="animate-spin text-rose-300" />
+                      )}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="url"
+                        placeholder="lgappstv.com or samsung.com / galaxystore..."
+                        value={appForm.smart_tv_url}
+                        onChange={(e) => setAppForm({ ...appForm, smart_tv_url: e.target.value })}
+                        className="flex-1 px-3 py-2 bg-black/60 border border-rose-500/30 rounded-xl text-xs text-white placeholder-white/30 focus:border-rose-400 focus:outline-none"
+                      />
+                      {appForm.smart_tv_url.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => handleFetchStoreMetadata(appForm.smart_tv_url, 'smart_tv_url', true)}
+                          disabled={fetchingStoreMeta !== null}
+                          className="px-2.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          Fetch
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Amazon Fire TV & Vega Link */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-orange-300 uppercase mb-1 flex items-center justify-between gap-1">
+                      <span className="flex items-center gap-1">
+                        <Flame size={11} />
+                        <span>Amazon Fire TV &amp; Vega Link (Auto-Fill)</span>
+                      </span>
+                      {fetchingStoreMeta === 'fire_tv_url' && (
+                        <Loader2 size={10} className="animate-spin text-orange-300" />
+                      )}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="url"
+                        placeholder="https://www.amazon.com/App-Name/dp/B0..."
+                        value={appForm.fire_tv_url}
+                        onChange={(e) => setAppForm({ ...appForm, fire_tv_url: e.target.value })}
+                        className="flex-1 px-3 py-2 bg-black/60 border border-orange-500/30 rounded-xl text-xs text-white placeholder-white/30 focus:border-orange-400 focus:outline-none"
+                      />
+                      {appForm.fire_tv_url.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => handleFetchStoreMetadata(appForm.fire_tv_url, 'fire_tv_url', true)}
+                          disabled={fetchingStoreMeta !== null}
+                          className="px-2.5 py-2 rounded-xl bg-orange-500/20 hover:bg-orange-500/30 text-orange-300 border border-orange-500/30 text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          Fetch
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
                   {/* App Name */}
                   <div>
                     <label className="block text-[11px] font-bold text-white/70 uppercase mb-1">
@@ -2923,7 +3896,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     <input
                       type="text"
                       required
-                      placeholder="e.g. SJ IPTV Official Player"
+                      placeholder="Auto-fills from store link or type name"
                       value={appForm.name}
                       onChange={(e) => setAppForm({ ...appForm, name: e.target.value })}
                       className="w-full px-3 py-2 bg-black/60 border border-white/10 rounded-xl text-xs text-white placeholder-white/30 focus:border-cyan-500 focus:outline-none"
@@ -2938,7 +3911,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     <div className="flex items-center gap-2">
                       <input
                         type="url"
-                        placeholder="https://example.com/logo.png"
+                        placeholder="Auto-fills from store link or paste URL"
                         value={appForm.logo_url}
                         onChange={(e) => setAppForm({ ...appForm, logo_url: e.target.value })}
                         className="flex-1 px-3 py-2 bg-black/60 border border-white/10 rounded-xl text-xs text-white placeholder-white/30 focus:border-cyan-500 focus:outline-none"
@@ -2947,6 +3920,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         <img
                           src={appForm.logo_url}
                           alt="preview"
+                          referrerPolicy="no-referrer"
                           className="w-8 h-8 rounded-lg object-contain bg-black/50 border border-white/10 shrink-0"
                           onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
                         />
@@ -2954,30 +3928,16 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Version */}
+                  {/* Direct Download Link */}
                   <div>
-                    <label className="block text-[11px] font-bold text-white/70 uppercase mb-1">
-                      Version / Tag (Optional)
+                    <label className="block text-[11px] font-bold text-cyan-300 uppercase mb-1 flex items-center gap-1">
+                      <Download size={11} />
+                      <span>Direct Download Link (APK / PC)</span>
                     </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. v3.5.0 or Latest"
-                      value={appForm.version}
-                      onChange={(e) => setAppForm({ ...appForm, version: e.target.value })}
-                      className="w-full px-3 py-2 bg-black/60 border border-white/10 rounded-xl text-xs text-white placeholder-white/30 focus:border-cyan-500 focus:outline-none"
-                    />
-                  </div>
-
-                  {/* Download URL */}
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-bold text-white/70 uppercase mb-1">
-                      APK / App Download URL *
-                    </label>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <input
                         type="url"
-                        required
-                        placeholder="https://example.com/app.apk"
+                        placeholder={appForm.app_category === 'pc_laptop' ? 'https://example.com/setup.exe' : 'https://example.com/app.apk'}
                         value={appForm.download_url}
                         onChange={(e) => setAppForm({ ...appForm, download_url: e.target.value })}
                         className="flex-1 px-3 py-2 bg-black/60 border border-white/10 rounded-xl text-xs text-white placeholder-white/30 focus:border-cyan-500 focus:outline-none"
@@ -2988,7 +3948,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           target="_blank"
                           rel="noopener noreferrer"
                           className="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-cyan-300 border border-white/10 shrink-0"
-                          title="Test Link"
+                          title="Test Direct Link"
                         >
                           <ExternalLink size={14} />
                         </a>
@@ -3000,42 +3960,39 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   <div>
                     <label className="block text-[11px] font-bold text-amber-400 uppercase mb-1 flex items-center gap-1">
                       <Flame size={12} className="text-amber-400" />
-                      <span>Downloader Code (FireStick)</span>
+                      <span>Downloader Code (Optional)</span>
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g. 782190"
+                      placeholder="e.g. 3171418"
                       value={appForm.downloader_code}
                       onChange={(e) => setAppForm({ ...appForm, downloader_code: e.target.value })}
                       className="w-full px-3 py-2 bg-black/60 border border-amber-500/30 rounded-xl text-xs text-amber-300 font-mono font-bold placeholder-white/30 focus:border-amber-400 focus:outline-none"
                     />
                   </div>
 
-                  {/* Device Type Selector */}
+                  {/* Version / Tag */}
                   <div>
                     <label className="block text-[11px] font-bold text-white/70 uppercase mb-1">
-                      Optimized For Device
+                      Version / Tag (Optional)
                     </label>
-                    <select
-                      value={appForm.device_type}
-                      onChange={(e) => setAppForm({ ...appForm, device_type: e.target.value })}
-                      className="w-full px-3 py-2 bg-black/60 border border-white/10 rounded-xl text-xs text-white focus:border-cyan-500 focus:outline-none"
-                    >
-                      <option value="android_tv">Android TV & FireStick</option>
-                      <option value="mobile">Mobile & Tablet (Android)</option>
-                      <option value="all">All Devices (Universal)</option>
-                      <option value="windows">Windows / PC</option>
-                    </select>
+                    <input
+                      type="text"
+                      placeholder="e.g. v3.5 or Login in 3 Sec"
+                      value={appForm.version}
+                      onChange={(e) => setAppForm({ ...appForm, version: e.target.value })}
+                      className="w-full px-3 py-2 bg-black/60 border border-white/10 rounded-xl text-xs text-white placeholder-white/30 focus:border-cyan-500 focus:outline-none"
+                    />
                   </div>
 
                   {/* Description */}
                   <div className="sm:col-span-2">
                     <label className="block text-[11px] font-bold text-white/70 uppercase mb-1">
-                      Short Description / Installation Notes
+                      App Details / Installation Notes
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g. Recommended player for 4K streaming and sports with fast EPG."
+                      placeholder="e.g. Fast IPTV player with live EPG. Login with your username & password."
                       value={appForm.description}
                       onChange={(e) => setAppForm({ ...appForm, description: e.target.value })}
                       className="w-full px-3 py-2 bg-black/60 border border-white/10 rounded-xl text-xs text-white placeholder-white/30 focus:border-cyan-500 focus:outline-none"
@@ -3043,44 +4000,89 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   </div>
                 </div>
 
-                {/* Reseller Visibility & Permission Controls */}
+                {/* Visibility / Separate Reseller Assignment Controls */}
                 <div className="pt-3 border-t border-white/5 space-y-3">
-                  <div className="flex items-center justify-between p-3 rounded-xl bg-black/40 border border-white/5">
-                    <div>
-                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                        <Globe size={14} className="text-cyan-400" />
-                        <span>Global Application (Show on All Resellers & Main Website)</span>
-                      </div>
-                      <p className="text-[11px] text-white/40 mt-0.5">
-                        Always visible on the Main Website. If enabled, also appears on all resellers. If disabled, appears on Main Website + only the selected resellers below.
-                      </p>
-                    </div>
-
-                    <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                      <input
-                        type="checkbox"
-                        checked={appForm.is_default}
-                        onChange={(e) => setAppForm({ ...appForm, is_default: e.target.checked })}
-                        className="sr-only peer"
-                      />
-                      <div className="w-10 h-5 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
+                  <div className="space-y-2">
+                    <label className="block text-[11px] font-bold text-white/70 uppercase">
+                      Where Should This Application Appear?
                     </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                      {[
+                        {
+                          id: 'global' as const,
+                          title: 'Global (All Portals)',
+                          desc: 'Main site + all resellers',
+                        },
+                        {
+                          id: 'main_only' as const,
+                          title: 'Main Website Only',
+                          desc: 'Hidden from resellers',
+                        },
+                        {
+                          id: 'main_and_selected' as const,
+                          title: 'Main + Selected Resellers',
+                          desc: 'Main site + chosen resellers',
+                        },
+                        {
+                          id: 'reseller_exclusive' as const,
+                          title: 'Specific Reseller Only',
+                          desc: 'Separate apps for reseller(s)',
+                        },
+                      ].map((opt) => {
+                        const active = appForm.visibility_scope === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              setAppForm((prev) => ({
+                                ...prev,
+                                visibility_scope: opt.id,
+                                is_default: opt.id === 'global',
+                                allowed_reseller_ids:
+                                  opt.id === 'global' || opt.id === 'main_only' ? [] : prev.allowed_reseller_ids,
+                              }))
+                            }
+                            className={`text-left p-2.5 rounded-xl border transition-all cursor-pointer ${
+                              active
+                                ? 'bg-cyan-500/15 border-cyan-400/60 text-white'
+                                : 'bg-black/40 border-white/10 text-white/60 hover:text-white hover:border-white/20'
+                            }`}
+                          >
+                            <div className="text-xs font-bold">{opt.title}</div>
+                            <div className="text-[10px] text-white/45 mt-0.5">{opt.desc}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
-                  {/* Selective Resellers list (if not default) */}
-                  {!appForm.is_default && (
-                    <div className="p-3.5 rounded-xl bg-black/40 border border-cyan-500/20 space-y-2">
-                      <div className="flex items-center justify-between">
+                  {/* Selective Resellers Picker */}
+                  {(appForm.visibility_scope === 'reseller_exclusive' ||
+                    appForm.visibility_scope === 'main_and_selected') && (
+                    <div className="p-3.5 rounded-xl bg-black/40 border border-cyan-500/25 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
                         <label className="text-xs font-bold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
                           <Users size={13} />
-                          <span>Select Resellers Allowed to Display this App:</span>
+                          <span>
+                            {appForm.visibility_scope === 'reseller_exclusive'
+                              ? 'Select Reseller(s) for Separate Apps:'
+                              : 'Select Resellers Also Allowed:'}
+                          </span>
                         </label>
 
                         {resellers.length > 0 && (
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => setAppForm({ ...appForm, allowed_reseller_ids: Array.from(new Set(resellers.flatMap(r => [r.id, r.subdomain].filter(Boolean)))) })}
+                              onClick={() =>
+                                setAppForm({
+                                  ...appForm,
+                                  allowed_reseller_ids: Array.from(
+                                    new Set(resellers.flatMap((r) => [r.id, r.subdomain].filter(Boolean)))
+                                  ),
+                                })
+                              }
                               className="text-[10px] text-cyan-400 hover:underline cursor-pointer"
                             >
                               Select All
@@ -3091,36 +4093,53 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                               onClick={() => setAppForm({ ...appForm, allowed_reseller_ids: [] })}
                               className="text-[10px] text-white/40 hover:underline cursor-pointer"
                             >
-                              Deselect All
+                              Clear
                             </button>
                           </div>
                         )}
                       </div>
 
+                      {appForm.visibility_scope === 'reseller_exclusive' && (
+                        <p className="text-[11px] text-emerald-300/80">
+                          Tip: After saving an app here, your selected reseller stays checked so you can rapidly add 8–10 apps one after another.
+                        </p>
+                      )}
+
                       {resellers.length === 0 ? (
-                        <p className="text-xs text-white/40 py-2">No resellers created yet. Add resellers in the Resellers tab.</p>
+                        <p className="text-xs text-white/40 py-2">
+                          No resellers created yet. Add resellers in the Resellers tab first.
+                        </p>
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 pt-1 max-h-48 overflow-y-auto pr-1">
                           {resellers.map((r) => {
                             const resId = r.id || r.subdomain;
-                            const isChecked = appForm.allowed_reseller_ids.includes(resId) || (r.subdomain && appForm.allowed_reseller_ids.includes(r.subdomain));
+                            const isChecked =
+                              appForm.allowed_reseller_ids.includes(resId) ||
+                              (r.subdomain && appForm.allowed_reseller_ids.includes(r.subdomain));
+                            const resellerAppCount = appDownloads.filter((a) =>
+                              doesAppMatchReseller(a, r, false)
+                            ).length;
                             return (
                               <label
                                 key={r.id}
-                                className={`flex items-center gap-2 p-2 rounded-lg border text-xs cursor-pointer transition-colors ${
-                                  isChecked 
-                                    ? 'bg-cyan-500/10 border-cyan-500/40 text-white font-semibold' 
+                                className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                                  isChecked
+                                    ? 'bg-cyan-500/15 border-cyan-500/50 text-white font-semibold'
                                     : 'bg-black/30 border-white/5 text-white/60 hover:text-white'
                                 }`}
                               >
-                                <input
-                                  type="checkbox"
-                                  checked={isChecked}
-                                  onChange={() => toggleResellerForApp(r.id, r.subdomain)}
-                                  className="rounded border-white/20 text-cyan-500 focus:ring-0"
-                                />
-                                <span className="truncate">{r.brand_name || r.subdomain}</span>
-                                <span className="text-[10px] text-white/40">({r.subdomain})</span>
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(isChecked)}
+                                    onChange={() => toggleResellerForApp(r.id, r.subdomain)}
+                                    className="rounded border-white/20 text-cyan-500 focus:ring-0 shrink-0"
+                                  />
+                                  <span className="truncate">{r.brand_name || r.subdomain}</span>
+                                </div>
+                                <span className="text-[10px] text-white/45 shrink-0 font-mono">
+                                  {resellerAppCount} apps
+                                </span>
                               </label>
                             );
                           })}
@@ -3156,110 +4175,357 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 </div>
               </form>
 
-              {/* List of Configured Applications */}
-              <div className="space-y-3">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-white/70 flex items-center justify-between">
-                  <span>Current Applications ({appDownloads.length})</span>
-                  <span className="text-[11px] font-normal text-white/40">Click edit to update or change reseller access</span>
-                </h4>
+              {/* Filter & List of Configured Applications */}
+              {(() => {
+                const filteredAdminApps = appDownloads.filter((app) => {
+                  const scope = getAppVisibilityScope(app);
+                  const cat = getAppCategory(app);
 
-                {appDownloads.length === 0 ? (
-                  <div className="p-8 text-center bg-slate-900/30 rounded-2xl border border-white/5 text-white/40 text-xs">
-                    No applications added yet. Use the form above to post your first app download and Downloader code.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    {appDownloads.map((app) => {
-                      const hasDownloaderCode = !!app.downloader_code && app.downloader_code.trim() !== '';
-                      return (
-                        <div
-                          key={app.id}
-                          className="p-4 rounded-xl bg-slate-900/60 border border-white/10 flex flex-col justify-between gap-3 hover:border-cyan-500/30 transition-all"
-                        >
-                          <div className="flex items-start gap-3">
-                            {app.logo_url ? (
-                              <img
-                                src={app.logo_url}
-                                alt={app.name}
-                                className="w-12 h-12 rounded-xl object-contain bg-black/60 border border-white/15 p-1 shrink-0"
-                                onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
-                              />
-                            ) : (
-                              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-600 to-blue-600 flex items-center justify-center text-white font-black text-lg shrink-0">
-                                {app.name?.charAt(0) || 'A'}
-                              </div>
-                            )}
+                  if (appFilterPortal === 'main') {
+                    if (scope === 'reseller_exclusive') return false;
+                  } else if (appFilterPortal !== 'all') {
+                    const targetReseller = resellers.find((r) => r.id === appFilterPortal);
+                    if (targetReseller && !doesAppMatchReseller(app, targetReseller, true)) {
+                      return false;
+                    }
+                  }
 
-                            <div className="flex-1 min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <h5 className="text-xs font-bold text-white truncate">{app.name}</h5>
-                                {app.version && (
-                                  <span className="px-1.5 py-0.5 rounded bg-white/10 text-cyan-300 text-[10px] font-mono">
-                                    {app.version}
-                                  </span>
-                                )}
-                              </div>
+                  if (appFilterCategory !== 'all') {
+                    if (appFilterCategory === 'play_store') {
+                      if (cat !== 'play_store' && !(app.play_store_url && app.play_store_url.trim() !== '')) return false;
+                    } else if (appFilterCategory === 'app_store') {
+                      if (cat !== 'app_store' && !(app.app_store_url && app.app_store_url.trim() !== '')) return false;
+                    } else if (appFilterCategory === 'pc_laptop') {
+                      if (
+                        cat !== 'pc_laptop' &&
+                        !(app.pc_store_url && app.pc_store_url.trim() !== '') &&
+                        !(app.windows_store_url && app.windows_store_url.trim() !== '') &&
+                        !(app.mac_store_url && app.mac_store_url.trim() !== '') &&
+                        !(app.windows_download_url && app.windows_download_url.trim() !== '') &&
+                        !(app.mac_download_url && app.mac_download_url.trim() !== '')
+                      ) {
+                        return false;
+                      }
+                    } else if (appFilterCategory === 'roku') {
+                      if (cat !== 'roku' && !(app.roku_url && app.roku_url.trim() !== '')) return false;
+                    } else if (appFilterCategory === 'smart_tv') {
+                      if (cat !== 'smart_tv' && !(app.smart_tv_url && app.smart_tv_url.trim() !== '')) return false;
+                    } else if (appFilterCategory === 'fire_tv') {
+                      if (cat !== 'fire_tv' && !(app.fire_tv_url && app.fire_tv_url.trim() !== '')) return false;
+                    } else if (appFilterCategory === 'direct_apk') {
+                      if (
+                        ['pc_laptop', 'roku', 'smart_tv', 'app_store'].includes(cat) ||
+                        (cat !== 'direct_apk' && !(app.download_url && app.download_url.trim() !== ''))
+                      ) {
+                        return false;
+                      }
+                    }
+                  }
+                  return true;
+                });
 
-                              <p className="text-[11px] text-white/40 line-clamp-1 mt-0.5">
-                                {app.description || 'No description provided.'}
-                              </p>
-
-                              {/* Downloader Code Badge */}
-                              {hasDownloaderCode && (
-                                <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[11px] font-mono font-bold">
-                                  <Flame size={12} className="text-amber-400" />
-                                  <span>Downloader: {app.downloader_code}</span>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Reseller Permissions Status & Actions */}
-                          <div className="flex items-center justify-between border-t border-white/5 pt-2.5 text-xs">
-                            <div className="flex items-center gap-1.5">
-                              {app.is_default !== false ? (
-                                <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[10px] font-bold border border-emerald-500/30">
-                                  ✓ Main Site + All Resellers
-                                </span>
-                              ) : (
-                                <span className="px-2 py-0.5 rounded-md bg-cyan-500/20 text-cyan-300 text-[10px] font-bold border border-cyan-500/30">
-                                  Main Site + {Array.isArray(app.allowed_reseller_ids) ? app.allowed_reseller_ids.length : 0} Resellers
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-1.5">
-                              <a
-                                href={app.download_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="p-1.5 rounded-lg bg-white/5 hover:bg-cyan-500/20 text-white/50 hover:text-cyan-300 border border-white/5 cursor-pointer"
-                                title="Download Link"
-                              >
-                                <ExternalLink size={13} />
-                              </a>
-                              <button
-                                onClick={() => handleEditApp(app)}
-                                className="p-1.5 rounded-lg bg-white/5 hover:bg-amber-500/20 text-white/50 hover:text-amber-400 border border-white/5 cursor-pointer"
-                                title="Edit App"
-                              >
-                                <Edit2 size={13} />
-                              </button>
-                              <button
-                                onClick={() => handleDeleteApp(app.id)}
-                                className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-white/50 hover:text-rose-400 border border-white/5 cursor-pointer"
-                                title="Delete App"
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
-                          </div>
+                return (
+                  <div className="space-y-3">
+                    {/* Portal & Reseller Filter Bar */}
+                    <div className="flex flex-col gap-2.5 p-3.5 rounded-2xl bg-black/40 border border-white/10">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-xs font-bold uppercase tracking-wider text-white/70">
+                          Filter by Portal / Reseller ({filteredAdminApps.length} shown)
+                        </span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {[
+                            { id: 'all' as const, label: 'All Types' },
+                            { id: 'play_store' as const, label: 'Play Store' },
+                            { id: 'app_store' as const, label: 'App Store' },
+                            { id: 'direct_apk' as const, label: 'Direct APK' },
+                            { id: 'pc_laptop' as const, label: 'PC & Mac' },
+                            { id: 'roku' as const, label: 'Roku' },
+                            { id: 'smart_tv' as const, label: 'Smart TV' },
+                            { id: 'fire_tv' as const, label: 'Fire TV' },
+                          ].map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => setAppFilterCategory(c.id)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                                appFilterCategory === c.id
+                                  ? 'bg-cyan-500 text-black'
+                                  : 'bg-white/5 text-white/60 hover:text-white hover:bg-white/10'
+                              }`}
+                            >
+                              {c.label}
+                            </button>
+                          ))}
                         </div>
-                      );
-                    })}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                        <button
+                          type="button"
+                          onClick={() => setAppFilterPortal('all')}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                            appFilterPortal === 'all'
+                              ? 'bg-white text-black'
+                              : 'bg-white/5 text-white/60 hover:text-white'
+                          }`}
+                        >
+                          All Apps ({appDownloads.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAppFilterPortal('main')}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                            appFilterPortal === 'main'
+                              ? 'bg-emerald-500 text-black'
+                              : 'bg-white/5 text-white/60 hover:text-white'
+                          }`}
+                        >
+                          Main Website ({appDownloads.filter((a) => getAppVisibilityScope(a) !== 'reseller_exclusive').length})
+                        </button>
+                        {resellers.map((r) => {
+                          const assignedCount = appDownloads.filter((a) => doesAppMatchReseller(a, r, true)).length;
+                          const exclusiveCount = appDownloads.filter((a) => doesAppMatchReseller(a, r, false)).length;
+                          return (
+                            <button
+                              key={r.id}
+                              type="button"
+                              onClick={() => setAppFilterPortal(r.id)}
+                              className={`px-3 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                                appFilterPortal === r.id
+                                  ? 'bg-purple-500 text-white'
+                                  : 'bg-white/5 text-white/60 hover:text-white'
+                              }`}
+                            >
+                              {r.brand_name || r.subdomain} ({exclusiveCount} custom / {assignedCount} total)
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {filteredAdminApps.length === 0 ? (
+                      <div className="p-8 text-center bg-slate-900/30 rounded-2xl border border-white/5 text-white/40 text-xs">
+                        No applications match this filter. Use the form above to add apps for this portal or reseller.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                        {filteredAdminApps.map((app) => {
+                          const hasPlayStore = Boolean(app.play_store_url && app.play_store_url.trim() !== '');
+                          const hasAppStore = Boolean(app.app_store_url && app.app_store_url.trim() !== '');
+                          const legacyPcStore = (app.pc_store_url || '').trim();
+                          const hasWinStore = Boolean(
+                            (app.windows_store_url && app.windows_store_url.trim() !== '') ||
+                              (legacyPcStore && !/apple\.com/i.test(legacyPcStore))
+                          );
+                          const hasMacStore = Boolean(
+                            (app.mac_store_url && app.mac_store_url.trim() !== '') ||
+                              (legacyPcStore && /apple\.com/i.test(legacyPcStore))
+                          );
+                          const hasWinExe = Boolean(app.windows_download_url && app.windows_download_url.trim() !== '');
+                          const hasMacDmg = Boolean(app.mac_download_url && app.mac_download_url.trim() !== '');
+                          const hasRoku = Boolean(app.roku_url && app.roku_url.trim() !== '');
+                          const hasSmartTv = Boolean(app.smart_tv_url && app.smart_tv_url.trim() !== '');
+                          const hasFireTv = Boolean(app.fire_tv_url && app.fire_tv_url.trim() !== '');
+                          const hasDirectUrl = Boolean(app.download_url && app.download_url.trim() !== '');
+                          const hasDownloaderCode = Boolean(app.downloader_code && app.downloader_code.trim() !== '');
+                          const scope = getAppVisibilityScope(app);
+                          const cat = getAppCategory(app);
+
+                          const matchedResellerNames = resellers
+                            .filter((r) => doesAppMatchReseller(app, r, false))
+                            .map((r) => r.brand_name || r.subdomain);
+
+                          return (
+                            <div
+                              key={app.id}
+                              className="p-4 rounded-xl bg-slate-900/60 border border-white/10 flex flex-col justify-between gap-3 hover:border-cyan-500/30 transition-all"
+                            >
+                              <div className="flex items-start gap-3">
+                                {app.logo_url ? (
+                                  <img
+                                    src={app.logo_url}
+                                    alt={app.name}
+                                    referrerPolicy="no-referrer"
+                                    className="w-12 h-12 rounded-xl object-contain bg-black/60 border border-white/15 p-1 shrink-0"
+                                    onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                                  />
+                                ) : (
+                                  <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-600 to-blue-600 flex items-center justify-center text-white font-black text-lg shrink-0">
+                                    {app.name?.charAt(0) || 'A'}
+                                  </div>
+                                )}
+
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <h5 className="text-xs font-bold text-white truncate">{app.name}</h5>
+                                    <span className="px-1.5 py-0.5 rounded bg-white/10 text-slate-300 text-[10px] font-semibold">
+                                      {cat === 'pc_laptop'
+                                        ? 'PC & Mac'
+                                        : cat === 'app_store'
+                                        ? 'App Store (iOS)'
+                                        : cat === 'play_store'
+                                        ? 'Play Store'
+                                        : cat === 'roku'
+                                        ? 'Roku'
+                                        : cat === 'smart_tv'
+                                        ? 'Smart TV'
+                                        : cat === 'fire_tv'
+                                        ? 'Fire TV & Vega'
+                                        : 'Direct APK'}
+                                    </span>
+                                    {app.version && (
+                                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px] font-mono">
+                                        {app.version}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <p className="text-[11px] text-white/45 line-clamp-1 mt-0.5">
+                                    {app.description || 'No description provided.'}
+                                  </p>
+
+                                  {/* Option Availability Summary */}
+                                  <div className="mt-2 flex items-center gap-1.5 flex-wrap text-[10px] font-semibold">
+                                    {hasPlayStore && (
+                                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                                        Play Store ✓
+                                      </span>
+                                    )}
+                                    {hasAppStore && (
+                                      <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300">
+                                        App Store ✓
+                                      </span>
+                                    )}
+                                    {hasWinStore && (
+                                      <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300">
+                                        Win Store ✓
+                                      </span>
+                                    )}
+                                    {hasMacStore && (
+                                      <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300">
+                                        Mac Store ✓
+                                      </span>
+                                    )}
+                                    {hasWinExe && (
+                                      <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
+                                        Win .EXE ✓
+                                      </span>
+                                    )}
+                                    {hasMacDmg && (
+                                      <span className="px-2 py-0.5 rounded bg-teal-500/15 border border-teal-500/30 text-teal-300">
+                                        Mac .DMG ✓
+                                      </span>
+                                    )}
+                                    {hasRoku && (
+                                      <span className="px-2 py-0.5 rounded bg-purple-500/15 border border-purple-500/30 text-purple-300">
+                                        Roku ✓
+                                      </span>
+                                    )}
+                                    {hasSmartTv && (
+                                      <span className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300">
+                                        Smart TV ✓
+                                      </span>
+                                    )}
+                                    {hasFireTv && (
+                                      <span className="px-2 py-0.5 rounded bg-orange-500/15 border border-orange-500/30 text-orange-300">
+                                        Fire TV ✓
+                                      </span>
+                                    )}
+                                    {hasDirectUrl && (
+                                      <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
+                                        Direct APK ✓
+                                      </span>
+                                    )}
+                                    {hasDownloaderCode && (
+                                      <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-mono">
+                                        Code: {app.downloader_code}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Reseller Permissions Status & Actions */}
+                              <div className="flex items-center justify-between gap-2 border-t border-white/5 pt-2.5 text-xs">
+                                <div className="min-w-0 flex-1">
+                                  {scope === 'global' ? (
+                                    <span className="text-[10px] font-bold text-emerald-300">
+                                      Global · Main Site + All Resellers
+                                    </span>
+                                  ) : scope === 'main_only' ? (
+                                    <span className="text-[10px] font-bold text-slate-300">
+                                      Main Website Only
+                                    </span>
+                                  ) : scope === 'reseller_exclusive' ? (
+                                    <span className="text-[10px] font-bold text-purple-300 truncate block" title={matchedResellerNames.join(', ')}>
+                                      Reseller Only · {matchedResellerNames.length > 0 ? matchedResellerNames.join(', ') : `${app.allowed_reseller_ids?.length || 0} Reseller(s)`}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] font-bold text-cyan-300 truncate block" title={matchedResellerNames.join(', ')}>
+                                      Main + {matchedResellerNames.length > 0 ? matchedResellerNames.join(', ') : `${app.allowed_reseller_ids?.length || 0} Reseller(s)`}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {confirmDeleteAppId === app.id ? (
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteApp(app.id)}
+                                        className="px-2 py-1 rounded-lg bg-rose-500 text-white text-[10px] font-bold cursor-pointer"
+                                      >
+                                        Confirm
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteAppId(null)}
+                                        className="px-2 py-1 rounded-lg bg-white/10 text-white/70 text-[10px] font-bold cursor-pointer"
+                                      >
+                                        No
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <>
+                                      {(app.download_url || app.play_store_url || app.app_store_url) && (
+                                        <a
+                                          href={app.download_url || app.play_store_url || app.app_store_url}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="p-1.5 rounded-lg bg-white/5 hover:bg-cyan-500/20 text-white/50 hover:text-cyan-300 border border-white/5 cursor-pointer"
+                                          title="Open Link"
+                                        >
+                                          <ExternalLink size={13} />
+                                        </a>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleEditApp(app)}
+                                        className="p-1.5 rounded-lg bg-white/5 hover:bg-amber-500/20 text-white/50 hover:text-amber-400 border border-white/5 cursor-pointer"
+                                        title="Edit App"
+                                      >
+                                        <Edit2 size={13} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteAppId(app.id)}
+                                        className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-white/50 hover:text-rose-400 border border-white/5 cursor-pointer"
+                                        title="Delete App"
+                                      >
+                                        <Trash2 size={13} />
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                );
+              })()}
             </div>
           )}
 

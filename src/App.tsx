@@ -62,7 +62,8 @@ import {
   Upload,
   FileText,
   Menu,
-  Layers
+  Layers,
+  List
 } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -850,6 +851,15 @@ export default function App() {
   const [isMobileLiveDrawerOpen, setIsMobileLiveDrawerOpen] = useState(false);
   const [mobileLiveCatSearch, setMobileLiveCatSearch] = useState('');
   const [mobileLiveChannelSearch, setMobileLiveChannelSearch] = useState('');
+  const [liveChannelViewMode, setLiveChannelViewMode] = useState<'grid' | 'cards' | 'compact'>(() => {
+    const saved = localStorage.getItem('live_channel_view_mode');
+    return (saved as 'grid' | 'cards' | 'compact') || 'grid';
+  });
+
+  const handleSetLiveChannelViewMode = (mode: 'grid' | 'cards' | 'compact') => {
+    setLiveChannelViewMode(mode);
+    localStorage.setItem('live_channel_view_mode', mode);
+  };
   const [movieItems, setMovieItems] = useState<Stream[]>([]);
   const [seriesItems, setSeriesItems] = useState<Series[]>([]);
   const [liveItems, setLiveItems] = useState<LiveStream[]>([]);
@@ -6374,7 +6384,7 @@ export default function App() {
                 )}
               </div>
 
-              {/* Channels List (Vertical Cards) */}
+              {/* Channels List (Clean Compact Style With Full Controls) */}
               {loadingLive ? (
                 <div className="flex flex-col items-center justify-center py-24 gap-3">
                   <Loader2 className="animate-spin text-cyan-400" size={32} />
@@ -6399,87 +6409,54 @@ export default function App() {
                   </button>
                 </div>
               ) : (
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   {mobileChannelsToDisplay.map((ch: any, idx: number) => {
                     const chIcon = ch.stream_icon;
                     const chCategoryName = liveCategories.find(c => String(c.category_id) === String(ch.category_id))?.category_name;
                     return (
                       <div
-                        key={`mobile-ch-card-${ch.stream_id || idx}`}
+                        key={`mobile-ch-compact-${ch.stream_id || idx}`}
                         onClick={() => handlePlayLivePopup(ch)}
-                        className="p-3 rounded-2xl bg-gradient-to-r from-[#0c1322] via-[#09101d] to-[#070b16] border border-cyan-500/20 hover:border-cyan-400/50 flex items-center justify-between shadow-lg shadow-black/40 transition-all backdrop-blur-md group active:scale-[0.99] cursor-pointer"
+                        className="p-2 sm:p-2.5 rounded-xl bg-gradient-to-r from-[#0c1322] via-[#09101d] to-[#070b16] border border-cyan-500/15 hover:border-cyan-400/50 flex items-center justify-between gap-2.5 shadow-md shadow-black/40 transition-all active:scale-[0.99] cursor-pointer group"
                       >
-                        {/* Left: Rounded Logo & Channel Info */}
-                        <div className="flex items-center gap-3 min-w-0 flex-1 pr-2">
-                          <div className="w-14 h-14 rounded-2xl bg-white p-1.5 flex items-center justify-center shrink-0 border border-white/20 shadow-md overflow-hidden group-hover:scale-105 transition-transform duration-300">
-                            {chIcon ? (
-                              <img
-                                src={chIcon}
-                                alt=""
-                                className="w-full h-full object-contain"
-                                onError={(e) => {
-                                  (e.target as HTMLImageElement).src = 'https://picsum.photos/seed/live/150/150';
-                                }}
-                              />
-                            ) : (
-                              <Tv size={24} className="text-slate-800" />
-                            )}
-                          </div>
+                        {/* Channel Logo */}
+                        <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-white p-1 flex items-center justify-center shrink-0 border border-white/20 shadow-sm overflow-hidden group-hover:scale-105 transition-transform duration-200">
+                          {chIcon ? (
+                            <img
+                              src={chIcon}
+                              alt=""
+                              className="w-full h-full object-contain"
+                              onError={(e) => {
+                                (e.target as HTMLImageElement).src = 'https://picsum.photos/seed/live/150/150';
+                              }}
+                            />
+                          ) : (
+                            <Tv size={18} className="text-slate-800" />
+                          )}
+                        </div>
 
-                          <div className="min-w-0 flex-1">
-                            <h4 className="text-xs font-black text-white tracking-tight truncate leading-tight group-hover:text-cyan-400 transition-colors uppercase">
-                              {ch.name}
-                            </h4>
-                            <p className="text-[10px] text-white/50 font-medium truncate mt-0.5">
+                        {/* Channel Name & Category - Full Name Visible (No Truncate Cut-off) */}
+                        <div className="flex-1 min-w-0 pr-1">
+                          <h4 
+                            className="text-[12px] sm:text-xs font-black text-white leading-snug break-words uppercase group-hover:text-cyan-400 transition-colors"
+                            title={ch.name}
+                          >
+                            {ch.name}
+                          </h4>
+                          <div className="flex items-center gap-2 text-[9.5px] text-white/50 font-medium mt-0.5 flex-wrap">
+                            <span className="truncate max-w-[130px]">
                               {chCategoryName || (selectedLiveCategory === '0' ? 'Live Channel' : (liveCategories.find(c => String(c.category_id) === String(selectedLiveCategory))?.category_name || 'Live Channel'))}
-                            </p>
-                            <div className="flex items-center gap-1.5 text-[10.5px] font-bold text-emerald-400 mt-1">
-                              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#34d399]" />
+                            </span>
+                            <span className="w-1 h-1 rounded-full bg-white/20 shrink-0" />
+                            <span className="flex items-center gap-1 font-bold text-emerald-400 shrink-0">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_6px_#34d399]" />
                               <span>Live</span>
-                            </div>
+                            </span>
                           </div>
                         </div>
 
-                        {/* Right: Copy Link, VLC Player, Favorite Star & Glowing Play Button */}
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {/* Copy Link Option */}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const liveUrl = `${currentServerHost}/live/${creds.username}/${creds.password}/${ch.stream_id}.m3u8`;
-                              navigator.clipboard.writeText(liveUrl);
-                              setCopiedId(String(ch.stream_id));
-                              showToast("Channel link copied to clipboard!", "success");
-                              setTimeout(() => setCopiedId(null), 2500);
-                            }}
-                            className="p-2 rounded-xl bg-white/5 hover:bg-cyan-500/20 text-white/50 hover:text-cyan-400 border border-white/10 active:scale-90 transition-all cursor-pointer"
-                            title="Copy Channel Stream Link"
-                          >
-                            {copiedId === String(ch.stream_id) ? (
-                              <Check size={15} className="text-emerald-400" />
-                            ) : (
-                              <Copy size={15} />
-                            )}
-                          </button>
-
-                          {/* VLC / External Player Option */}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const liveUrl = `${currentServerHost}/live/${creds.username}/${creds.password}/${ch.stream_id}.m3u8`;
-                              trackMediaPlayback(ch, 'live_event', `${ch.name || 'Live Channel'} (VLC External)`);
-                              const targetUrl = formatVlcUrl(liveUrl);
-                              window.location.href = targetUrl;
-                            }}
-                            className="px-2 py-1.5 rounded-xl bg-orange-500/15 hover:bg-orange-500 text-orange-400 hover:text-white border border-orange-500/30 active:scale-90 transition-all cursor-pointer flex items-center gap-1 font-black text-[10px]"
-                            title="Open Channel in VLC Player"
-                          >
-                            <ExternalLink size={13} />
-                            <span>VLC</span>
-                          </button>
-
+                        {/* Actions Toolbar: Favorite Star, Copy Link, VLC Player, Play Button */}
+                        <div className="flex items-center gap-1 shrink-0">
                           {/* Favorite Star Option */}
                           {isLoggedIn && (
                             <button
@@ -6492,11 +6469,49 @@ export default function App() {
                               title={isItemFavorite(ch) ? "Remove Favorite" : "Add Favorite"}
                             >
                               <Star
-                                size={17}
+                                size={16}
                                 className={isItemFavorite(ch) ? "text-amber-400 fill-amber-400" : "text-white/30"}
                               />
                             </button>
                           )}
+
+                          {/* Copy Link Option */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const liveUrl = `${currentServerHost}/live/${creds.username}/${creds.password}/${ch.stream_id}.m3u8`;
+                              navigator.clipboard.writeText(liveUrl);
+                              setCopiedId(String(ch.stream_id));
+                              showToast("Channel link copied!", "success");
+                              setTimeout(() => setCopiedId(null), 2500);
+                            }}
+                            className="p-1.5 rounded-lg bg-white/5 hover:bg-cyan-500/20 text-white/60 hover:text-cyan-400 border border-white/10 active:scale-90 transition-all cursor-pointer"
+                            title="Copy Channel Stream Link"
+                          >
+                            {copiedId === String(ch.stream_id) ? (
+                              <Check size={13} className="text-emerald-400" />
+                            ) : (
+                              <Copy size={13} />
+                            )}
+                          </button>
+
+                          {/* VLC External Player Option */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const liveUrl = `${currentServerHost}/live/${creds.username}/${creds.password}/${ch.stream_id}.m3u8`;
+                              trackMediaPlayback(ch, 'live_event', `${ch.name || 'Live Channel'} (VLC External)`);
+                              const targetUrl = formatVlcUrl(liveUrl);
+                              window.location.href = targetUrl;
+                            }}
+                            className="px-2 py-1 rounded-lg bg-orange-500/15 hover:bg-orange-500 text-orange-400 hover:text-white border border-orange-500/30 text-[9.5px] font-black active:scale-90 transition-all flex items-center gap-0.5 cursor-pointer"
+                            title="Open in VLC Player"
+                          >
+                            <ExternalLink size={10} />
+                            <span>VLC</span>
+                          </button>
 
                           {/* Direct Play Button */}
                           <button
@@ -6505,10 +6520,10 @@ export default function App() {
                               e.stopPropagation();
                               handlePlayLivePopup(ch);
                             }}
-                            className="w-10 h-10 rounded-full bg-gradient-to-tr from-cyan-400 to-cyan-300 text-black flex items-center justify-center shadow-[0_0_16px_rgba(6,182,212,0.6)] active:scale-90 hover:scale-105 transition-all cursor-pointer shrink-0"
+                            className="w-8 h-8 rounded-full bg-gradient-to-tr from-cyan-400 to-cyan-300 text-black flex items-center justify-center shadow-[0_0_12px_rgba(6,182,212,0.5)] active:scale-90 hover:scale-105 transition-all cursor-pointer shrink-0"
                             title="Play Channel Online"
                           >
-                            <Play size={16} fill="black" className="ml-0.5 text-black" />
+                            <Play size={13} fill="black" className="ml-0.5 text-black" />
                           </button>
                         </div>
                       </div>
@@ -6784,8 +6799,8 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Status Bar */}
-                  <div className="flex items-center justify-between text-xs font-bold text-white/50 px-1">
+                  {/* Status Bar & Layout Switcher */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-bold text-white/50 px-1">
                     {mobileLiveChannelSearch.trim() ? (
                       <div className="flex items-center gap-1.5 text-cyan-300">
                         <Sparkles size={14} className="text-cyan-400 shrink-0" />
@@ -6799,6 +6814,7 @@ export default function App() {
                         <span>{mobileChannelsToDisplay.length} Channels Available</span>
                       </div>
                     )}
+
                     {mobileLiveChannelSearch && (
                       <button 
                         onClick={() => setMobileLiveChannelSearch('')}
@@ -6809,7 +6825,7 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Channels Grid (2-3 columns with clean cards) */}
+                  {/* Channels Container */}
                   {loadingLive ? (
                     <div className="flex flex-col items-center justify-center py-32 gap-4">
                       <Loader2 className="animate-spin text-cyan-400" size={36} />
@@ -6834,87 +6850,55 @@ export default function App() {
                       </button>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                    /* DESKTOP COMPACT LIST VIEW - Single Style with Full Names, Favorite, Copy Link, VLC & Play */
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-2.5">
                       {mobileChannelsToDisplay.map((ch: any, idx: number) => {
                         const chIcon = ch.stream_icon;
                         const chCategoryName = liveCategories.find(c => String(c.category_id) === String(ch.category_id))?.category_name;
                         return (
                           <div
-                            key={`desktop-ch-card-${ch.stream_id || idx}`}
+                            key={`desktop-ch-compact-${ch.stream_id || idx}`}
                             onClick={() => handlePlayLivePopup(ch)}
-                            className="p-3 rounded-2xl bg-gradient-to-r from-[#0c1322] via-[#09101d] to-[#070b16] border border-cyan-500/20 hover:border-cyan-400/60 flex items-center justify-between shadow-lg shadow-black/40 hover:shadow-[0_4px_24px_rgba(6,182,212,0.18)] transition-all backdrop-blur-md group active:scale-[0.99] cursor-pointer"
+                            className="p-3 rounded-2xl bg-gradient-to-r from-[#0c1322] via-[#09101d] to-[#070b16] border border-cyan-500/15 hover:border-cyan-400/50 flex items-center justify-between gap-3 shadow-md shadow-black/40 transition-all active:scale-[0.99] cursor-pointer group"
                           >
-                            {/* Left: Rounded Logo & Channel Info */}
-                            <div className="flex items-center gap-3 min-w-0 flex-1 pr-2">
-                              <div className="w-14 h-14 rounded-2xl bg-white p-1.5 flex items-center justify-center shrink-0 border border-white/20 shadow-md overflow-hidden group-hover:scale-105 transition-transform duration-300">
-                                {chIcon ? (
-                                  <img
-                                    src={chIcon}
-                                    alt=""
-                                    className="w-full h-full object-contain"
-                                    onError={(e) => {
-                                      (e.target as HTMLImageElement).src = 'https://picsum.photos/seed/live/150/150';
-                                    }}
-                                  />
-                                ) : (
-                                  <Tv size={24} className="text-slate-800" />
-                                )}
-                              </div>
+                            {/* Logo */}
+                            <div className="w-12 h-12 rounded-xl bg-white p-1.5 flex items-center justify-center shrink-0 border border-white/20 shadow-sm overflow-hidden group-hover:scale-105 transition-transform duration-200">
+                              {chIcon ? (
+                                <img
+                                  src={chIcon}
+                                  alt=""
+                                  className="w-full h-full object-contain"
+                                  onError={(e) => {
+                                    (e.target as HTMLImageElement).src = 'https://picsum.photos/seed/live/150/150';
+                                  }}
+                                />
+                              ) : (
+                                <Tv size={20} className="text-slate-800" />
+                              )}
+                            </div>
 
-                              <div className="min-w-0 flex-1">
-                                <h4 className="text-xs font-black text-white tracking-tight truncate leading-tight group-hover:text-cyan-400 transition-colors uppercase">
-                                  {ch.name}
-                                </h4>
-                                <p className="text-[10.5px] text-white/50 font-medium truncate mt-0.5">
+                            {/* Channel Details - Full Name Visible */}
+                            <div className="flex-1 min-w-0 pr-1">
+                              <h4 
+                                className="text-xs sm:text-[13px] font-black text-white leading-snug break-words uppercase group-hover:text-cyan-400 transition-colors"
+                                title={ch.name}
+                              >
+                                {ch.name}
+                              </h4>
+                              <div className="flex items-center gap-2 text-[10.5px] text-white/50 font-medium mt-1 flex-wrap">
+                                <span>
                                   {chCategoryName || (selectedLiveCategory === '0' ? 'Live Channel' : (liveCategories.find(c => String(c.category_id) === String(selectedLiveCategory))?.category_name || 'Live Channel'))}
-                                </p>
-                                <div className="flex items-center gap-1.5 text-[10.5px] font-bold text-emerald-400 mt-1">
-                                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#34d399]" />
+                                </span>
+                                <span className="w-1 h-1 rounded-full bg-white/20 shrink-0" />
+                                <span className="flex items-center gap-1 font-bold text-emerald-400 shrink-0">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_6px_#34d399]" />
                                   <span>Live</span>
-                                </div>
+                                </span>
                               </div>
                             </div>
 
-                            {/* Right Toolbar: Copy Link, VLC Player, Favorite Star & Play Button */}
+                            {/* Action Buttons: Favorite Star, Copy Link, VLC Player, Play Online */}
                             <div className="flex items-center gap-1.5 shrink-0">
-                              {/* Copy Link Option */}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const liveUrl = `${currentServerHost}/live/${creds.username}/${creds.password}/${ch.stream_id}.m3u8`;
-                                  navigator.clipboard.writeText(liveUrl);
-                                  setCopiedId(String(ch.stream_id));
-                                  showToast("Channel link copied to clipboard!", "success");
-                                  setTimeout(() => setCopiedId(null), 2500);
-                                }}
-                                className="p-2 rounded-xl bg-white/5 hover:bg-cyan-500/20 text-white/50 hover:text-cyan-400 border border-white/10 active:scale-90 transition-all cursor-pointer"
-                                title="Copy Stream URL"
-                              >
-                                {copiedId === String(ch.stream_id) ? (
-                                  <Check size={15} className="text-emerald-400" />
-                                ) : (
-                                  <Copy size={15} />
-                                )}
-                              </button>
-
-                              {/* VLC Player Option */}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const liveUrl = `${currentServerHost}/live/${creds.username}/${creds.password}/${ch.stream_id}.m3u8`;
-                                  trackMediaPlayback(ch, 'live_event', `${ch.name || 'Live Channel'} (VLC External)`);
-                                  const targetUrl = formatVlcUrl(liveUrl);
-                                  window.location.href = targetUrl;
-                                }}
-                                className="px-2.5 py-1.5 rounded-xl bg-orange-500/15 hover:bg-orange-500 text-orange-400 hover:text-white border border-orange-500/30 active:scale-90 transition-all cursor-pointer flex items-center gap-1 font-black text-[10px]"
-                                title="Open Channel in VLC Player"
-                              >
-                                <ExternalLink size={13} />
-                                <span>VLC</span>
-                              </button>
-
                               {/* Favorite Star Option */}
                               {isLoggedIn && (
                                 <button
@@ -6923,7 +6907,7 @@ export default function App() {
                                     e.stopPropagation();
                                     toggleItemFavorite(ch);
                                   }}
-                                  className="p-1.5 text-white/40 hover:text-amber-400 active:scale-90 transition-all cursor-pointer"
+                                  className="p-2 text-white/40 hover:text-amber-400 active:scale-90 transition-all cursor-pointer rounded-lg hover:bg-white/5"
                                   title={isItemFavorite(ch) ? "Remove Favorite" : "Add Favorite"}
                                 >
                                   <Star
@@ -6933,17 +6917,61 @@ export default function App() {
                                 </button>
                               )}
 
-                              {/* Direct Instant Play Button */}
+                              {/* Copy Link Option */}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const liveUrl = `${currentServerHost}/live/${creds.username}/${creds.password}/${ch.stream_id}.m3u8`;
+                                  navigator.clipboard.writeText(liveUrl);
+                                  setCopiedId(String(ch.stream_id));
+                                  showToast("Channel link copied!", "success");
+                                  setTimeout(() => setCopiedId(null), 2500);
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-cyan-500/20 text-white/60 hover:text-cyan-400 border border-white/10 active:scale-90 transition-all cursor-pointer flex items-center gap-1 text-[11px] font-bold"
+                                title="Copy Channel Stream Link"
+                              >
+                                {copiedId === String(ch.stream_id) ? (
+                                  <>
+                                    <Check size={13} className="text-emerald-400" />
+                                    <span className="text-emerald-400 hidden sm:inline">Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy size={13} />
+                                    <span className="hidden sm:inline">Copy Link</span>
+                                  </>
+                                )}
+                              </button>
+
+                              {/* VLC External Player */}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const liveUrl = `${currentServerHost}/live/${creds.username}/${creds.password}/${ch.stream_id}.m3u8`;
+                                  trackMediaPlayback(ch, 'live_event', `${ch.name || 'Live Channel'} (VLC External)`);
+                                  const targetUrl = formatVlcUrl(liveUrl);
+                                  window.location.href = targetUrl;
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl bg-orange-500/15 hover:bg-orange-500 text-orange-400 hover:text-white border border-orange-500/30 text-[11px] font-black active:scale-90 transition-all flex items-center gap-1 cursor-pointer"
+                                title="Open Channel in VLC Player"
+                              >
+                                <ExternalLink size={12} />
+                                <span>VLC</span>
+                              </button>
+
+                              {/* Direct Play Button */}
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   handlePlayLivePopup(ch);
                                 }}
-                                className="w-10 h-10 rounded-full bg-gradient-to-tr from-cyan-400 to-cyan-300 text-black flex items-center justify-center shadow-[0_0_16px_rgba(6,182,212,0.6)] active:scale-90 hover:scale-105 transition-all cursor-pointer shrink-0"
+                                className="w-9 h-9 rounded-full bg-gradient-to-tr from-cyan-400 to-cyan-300 text-black flex items-center justify-center shadow-[0_0_14px_rgba(6,182,212,0.5)] active:scale-90 hover:scale-105 transition-all cursor-pointer shrink-0"
                                 title="Play Channel Online"
                               >
-                                <Play size={16} fill="black" className="ml-0.5 text-black" />
+                                <Play size={15} fill="black" className="ml-0.5 text-black" />
                               </button>
                             </div>
                           </div>
