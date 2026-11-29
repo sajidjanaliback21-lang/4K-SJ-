@@ -897,7 +897,20 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     return allowed.length > 0 ? 'main_and_selected' : 'main_only';
   };
 
-  // Helper: Resolve app category (handles legacy docs smoothly)
+  // Helper: Check if an app has ANY official store link
+  const hasAnyOfficialStoreLink = (app: any): boolean =>
+    Boolean(
+      (app.play_store_url && app.play_store_url.trim() !== '') ||
+        (app.app_store_url && app.app_store_url.trim() !== '') ||
+        (app.pc_store_url && app.pc_store_url.trim() !== '') ||
+        (app.windows_store_url && app.windows_store_url.trim() !== '') ||
+        (app.mac_store_url && app.mac_store_url.trim() !== '') ||
+        (app.roku_url && app.roku_url.trim() !== '') ||
+        (app.smart_tv_url && app.smart_tv_url.trim() !== '') ||
+        (app.fire_tv_url && app.fire_tv_url.trim() !== '')
+    );
+
+  // Helper: Resolve app category (handles legacy docs smoothly and never classifies store apps as direct_apk)
   const getAppCategory = (app: any): AdminAppCategory => {
     if (
       app.app_category === 'pc_laptop' ||
@@ -905,11 +918,12 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       app.app_category === 'app_store' ||
       app.app_category === 'roku' ||
       app.app_category === 'smart_tv' ||
-      app.app_category === 'fire_tv' ||
-      app.app_category === 'direct_apk'
+      app.app_category === 'fire_tv'
     ) {
       return app.app_category;
     }
+    if (app.play_store_url && app.play_store_url.trim() !== '') return 'play_store';
+    if (app.app_store_url && app.app_store_url.trim() !== '') return 'app_store';
     if (app.roku_url && app.roku_url.trim() !== '') return 'roku';
     if (app.smart_tv_url && app.smart_tv_url.trim() !== '') return 'smart_tv';
     if (app.fire_tv_url && app.fire_tv_url.trim() !== '') return 'fire_tv';
@@ -925,14 +939,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     ) {
       return 'pc_laptop';
     }
-    if (
-      app.device_type === 'ios' ||
-      (app.app_store_url && app.app_store_url.trim() !== '' && (!app.download_url || app.download_url.trim() === ''))
-    ) {
+    if (app.device_type === 'ios') {
       return 'app_store';
-    }
-    if (app.play_store_url && app.play_store_url.trim() !== '' && (!app.download_url || app.download_url.trim() === '')) {
-      return 'play_store';
     }
     return 'direct_apk';
   };
@@ -1041,18 +1049,36 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       appForm.visibility_scope === 'global' || appForm.visibility_scope === 'main_only'
         ? []
         : appForm.allowed_reseller_ids;
-    const derivedDeviceType =
-      appForm.app_category === 'pc_laptop'
-        ? 'windows'
-        : appForm.app_category === 'app_store'
-        ? 'ios'
-        : appForm.app_category === 'roku'
+    // If an official store link is present, never leave app_category as 'direct_apk'
+    const effectiveCategory: AdminAppCategory =
+      appForm.app_category !== 'direct_apk'
+        ? appForm.app_category
+        : cleanPlayStoreUrl
+        ? 'play_store'
+        : cleanAppStoreUrl
+        ? 'app_store'
+        : cleanWindowsStoreUrl || cleanMacStoreUrl || cleanWindowsDownloadUrl || cleanMacDownloadUrl
+        ? 'pc_laptop'
+        : cleanRokuUrl
         ? 'roku'
-        : appForm.app_category === 'smart_tv'
+        : cleanSmartTvUrl
         ? 'smart_tv'
-        : appForm.app_category === 'fire_tv'
+        : cleanFireTvUrl
         ? 'fire_tv'
-        : appForm.app_category === 'play_store'
+        : 'direct_apk';
+
+    const derivedDeviceType =
+      effectiveCategory === 'pc_laptop'
+        ? 'windows'
+        : effectiveCategory === 'app_store'
+        ? 'ios'
+        : effectiveCategory === 'roku'
+        ? 'roku'
+        : effectiveCategory === 'smart_tv'
+        ? 'smart_tv'
+        : effectiveCategory === 'fire_tv'
+        ? 'fire_tv'
+        : effectiveCategory === 'play_store'
         ? 'mobile'
         : appForm.device_type || 'android_tv';
 
@@ -1073,7 +1099,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       downloader_code: cleanCode,
       version: appForm.version.trim(),
       description: appForm.description.trim(),
-      app_category: appForm.app_category,
+      app_category: effectiveCategory,
       device_type: derivedDeviceType,
       is_default: derivedIsDefault,
       show_on_main_site: derivedShowOnMain,
@@ -4213,10 +4239,14 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     } else if (appFilterCategory === 'fire_tv') {
                       if (cat !== 'fire_tv' && !(app.fire_tv_url && app.fire_tv_url.trim() !== '')) return false;
                     } else if (appFilterCategory === 'direct_apk') {
-                      if (
-                        ['pc_laptop', 'roku', 'smart_tv', 'app_store'].includes(cat) ||
-                        (cat !== 'direct_apk' && !(app.download_url && app.download_url.trim() !== ''))
-                      ) {
+                      const hasDirectOnly =
+                        !hasAnyOfficialStoreLink(app) &&
+                        cat === 'direct_apk' &&
+                        Boolean(
+                          (app.download_url && app.download_url.trim() !== '') ||
+                            (app.downloader_code && app.downloader_code.trim() !== '')
+                        );
+                      if (!hasDirectOnly) {
                         return false;
                       }
                     }

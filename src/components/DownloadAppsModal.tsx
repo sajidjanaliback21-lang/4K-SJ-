@@ -178,28 +178,49 @@ const isFireTvApp = (app: AppDownloadItem) =>
   app.device_type === 'vega' ||
   Boolean(app.fire_tv_url && app.fire_tv_url.trim() !== '');
 
+const hasAnyOfficialStoreLink = (app: AppDownloadItem): boolean =>
+  Boolean(
+    (app.play_store_url && app.play_store_url.trim() !== '') ||
+      (app.app_store_url && app.app_store_url.trim() !== '') ||
+      (app.pc_store_url && app.pc_store_url.trim() !== '') ||
+      (app.windows_store_url && app.windows_store_url.trim() !== '') ||
+      (app.mac_store_url && app.mac_store_url.trim() !== '') ||
+      (app.roku_url && app.roku_url.trim() !== '') ||
+      (app.smart_tv_url && app.smart_tv_url.trim() !== '') ||
+      (app.fire_tv_url && app.fire_tv_url.trim() !== '')
+  );
+
+// Direct APK column ONLY includes apps that have NO official store link at all
+// (only direct APK link and/or downloader code).
 const isDirectApkApp = (app: AppDownloadItem) => {
-  if (app.app_category === 'direct_apk') return true;
+  if (hasAnyOfficialStoreLink(app)) return false;
   if (
+    app.app_category === 'play_store' ||
+    app.app_category === 'app_store' ||
     app.app_category === 'pc_laptop' ||
     app.app_category === 'roku' ||
     app.app_category === 'smart_tv' ||
-    app.app_category === 'app_store'
+    app.app_category === 'fire_tv'
   ) {
     return false;
   }
-  return Boolean(app.download_url && app.download_url.trim() !== '');
+  const hasDirectApk = Boolean(app.download_url && app.download_url.trim() !== '');
+  const hasCode = Boolean(app.downloader_code && app.downloader_code.trim() !== '');
+  return hasDirectApk || hasCode;
 };
 
 const getPrimaryCategoryLabel = (app: AppDownloadItem) => {
-  if (app.app_category === 'roku' || (isRokuApp(app) && !app.download_url?.trim())) return 'Roku TV';
-  if (app.app_category === 'smart_tv' || (isSmartTvApp(app) && !app.download_url?.trim())) return 'LG & Samsung';
-  if (app.app_category === 'fire_tv' || (isFireTvApp(app) && !app.download_url?.trim())) return 'Fire TV & Vega';
+  if (app.app_category === 'roku' || (app.roku_url && app.roku_url.trim() !== '')) return 'Roku TV';
+  if (app.app_category === 'smart_tv' || (app.smart_tv_url && app.smart_tv_url.trim() !== '')) return 'LG & Samsung';
+  if (app.app_category === 'fire_tv' || (app.fire_tv_url && app.fire_tv_url.trim() !== '')) return 'Fire TV & Vega';
   if (isPcApp(app)) return 'PC & Mac';
-  if (app.app_category === 'app_store' || (isAppStoreApp(app) && !isPlayStoreApp(app) && !app.download_url?.trim())) {
+  if (
+    app.app_category === 'app_store' ||
+    (app.app_store_url && app.app_store_url.trim() !== '' && !(app.play_store_url && app.play_store_url.trim() !== ''))
+  ) {
     return 'iPhone / iOS';
   }
-  if (app.app_category === 'play_store' || (isPlayStoreApp(app) && !app.download_url?.trim())) {
+  if (app.app_category === 'play_store' || (app.play_store_url && app.play_store_url.trim() !== '')) {
     return 'Play Store';
   }
   if (app.downloader_code && app.downloader_code.trim() !== '') {
