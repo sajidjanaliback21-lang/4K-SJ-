@@ -58,20 +58,12 @@ const proxyRequest = async (params: any, retries = 3, backoff = 1000): Promise<a
       return proxyRequest(params, retries - 1, backoff * 2);
     }
     const urlStr = String(params?.url || '');
-    if (
-      urlStr.includes('action=get_vod_streams') ||
-      urlStr.includes('action=get_series') ||
-      urlStr.includes('action=get_live_streams') ||
-      urlStr.includes('action=get_vod_categories') ||
-      urlStr.includes('action=get_series_categories') ||
-      urlStr.includes('action=get_live_categories') ||
-      /action=(get_vod_streams|get_series|get_live_streams|get_vod_categories|get_series_categories|get_live_categories)/i.test(urlStr)
-    ) {
+    if (/(?:[?&])action=(get_vod_info|get_series_info)(?:&|$)/i.test(urlStr)) {
+      return null;
+    }
+    if (/(?:[?&])action=(get_vod_streams|get_series|get_live_streams|get_vod_categories|get_series_categories|get_live_categories)(?:&|$)/i.test(urlStr)) {
       console.warn(`[API Fallback] Recovering gracefully from error on list endpoint:`, error?.message);
       return [];
-    }
-    if (urlStr.includes('action=get_vod_info') || urlStr.includes('action=get_series_info') || /action=(get_vod_info|get_series_info)/i.test(urlStr)) {
-      return null;
     }
     throw error;
   }

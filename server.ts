@@ -6,7 +6,6 @@ import https from "https";
 import compression from "compression";
 import {
   proxyGenericCache,
-  buildCanonicalUpstreamKey,
   fetchUpstreamWithResilience,
   getMasterCatalogProfile,
   isSelfAppHost,
@@ -129,18 +128,26 @@ async function startServer() {
       }
     }
 
-    const canonical = buildCanonicalUpstreamKey(fullUrl, params);
-    const isListEndpoint = /action=(get_vod_streams|get_series|get_live_streams|get_vod_categories|get_series_categories|get_live_categories)/i.test(canonical);
-    const isInfoEndpoint = /action=(get_vod_info|get_series_info)/i.test(canonical);
+    let parsedFull: URL | null = null;
+    try {
+      parsedFull = new URL(fullUrl.startsWith('http') ? fullUrl : `https://${fullUrl}`);
+    } catch {}
+
+    const action = String(params.action || parsedFull?.searchParams.get('action') || '').trim().toLowerCase();
+    const LIST_ACTIONS = new Set([
+      'get_vod_streams',
+      'get_series',
+      'get_live_streams',
+      'get_vod_categories',
+      'get_series_categories',
+      'get_live_categories',
+    ]);
+    const INFO_ACTIONS = new Set(['get_vod_info', 'get_series_info']);
+    const isListEndpoint = LIST_ACTIONS.has(action);
+    const isInfoEndpoint = INFO_ACTIONS.has(action);
 
     // ALWAYS serve shared playlist & categories from the SINGLE Master Catalog on Hugging Face disk
     if (isListEndpoint) {
-      let parsedFull: URL | null = null;
-      try {
-        parsedFull = new URL(fullUrl.startsWith('http') ? fullUrl : `https://${fullUrl}`);
-      } catch {}
-
-      const action = String(params.action || parsedFull?.searchParams.get('action') || '').toLowerCase();
       const catId = String(params.category_id || parsedFull?.searchParams.get('category_id') || '0');
       const isStreamAction = action === 'get_vod_streams' || action === 'get_series' || action === 'get_live_streams';
 
@@ -208,12 +215,24 @@ async function startServer() {
         allowListCooldown: false,
       });
 
-      if (result.failed) {
-        return res.json({});
+      const isEmptyInfoResult =
+        isInfoEndpoint &&
+        (!result.data ||
+          (typeof result.data === 'object' &&
+            !result.data.episodes &&
+            !result.data.info &&
+            !result.data.movie_data &&
+            !result.data.seasons));
+
+      if (!result.failed && !isEmptyInfoResult) {
+        res.setHeader('X-Cache-Lookup', result.fromCache ? 'HIT' : 'MISS');
+        return res.json(result.data);
       }
 
-      res.setHeader('X-Cache-Lookup', result.fromCache ? 'HIT' : 'MISS');
-      return res.json(result.data);
+      if (!isInfoEndpoint) {
+        return res.json({});
+      }
+      throw new Error('Empty info response from primary host');
     } catch (error: any) {
       // If info endpoint fails on reseller host, fallback cleanly to Master IPTV host for movie/series metadata
       if (isInfoEndpoint) {

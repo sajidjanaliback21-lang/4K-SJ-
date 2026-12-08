@@ -2160,18 +2160,22 @@ export default function App() {
   // Fetch series or movie info when a series or movie is selected
   useEffect(() => {
     if (selectedItem) {
-      if ('series_id' in selectedItem) {
+      if ('series_id' in selectedItem || (selectedItem as any).stream_type === 'series') {
+        const seriesId = String((selectedItem as any).series_id || (selectedItem as any).stream_id || '');
         const fetchInfo = async () => {
           setLoadingInfo(true);
           try {
-            const info = await xtreamApi.getSeriesInfo(creds, (selectedItem as Series).series_id);
-            if (info) {
+            const info = seriesId ? await xtreamApi.getSeriesInfo(creds, seriesId) : null;
+            if (info && (info.episodes || info.seasons || info.info)) {
               setSeriesInfo(info);
-              // Default to first season
-              if (info.seasons && info.seasons.length > 0) {
-                setSelectedSeason(info.seasons[0].season_number.toString());
-              } else if (info.episodes && Object.keys(info.episodes).length > 0) {
-                setSelectedSeason(Object.keys(info.episodes)[0]);
+              const epKeys = info.episodes && typeof info.episodes === 'object' ? Object.keys(info.episodes) : [];
+              const matchingSeason = info.seasons?.find((s: any) => epKeys.includes(String(s.season_number)));
+              if (matchingSeason) {
+                setSelectedSeason(String(matchingSeason.season_number));
+              } else if (epKeys.length > 0) {
+                setSelectedSeason(epKeys[0]);
+              } else if (info.seasons && info.seasons.length > 0) {
+                setSelectedSeason(String(info.seasons[0].season_number));
               }
             } else {
               setSeriesInfo(null);
