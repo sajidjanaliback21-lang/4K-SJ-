@@ -10494,7 +10494,9 @@ export default function App() {
                       responsive: true,
                       fluid: true,
                       poster: playingFreeMovie.poster_url,
-                      is_embed: playingFreeMovie.is_embed,
+                      is_embed: !!(playingFreeMovie.is_embed || playingFreeMovie.is_webpage),
+                      is_webpage: !!playingFreeMovie.is_webpage,
+                      sandbox_disabled: !!playingFreeMovie.sandbox_disabled,
                       iframe_cropping: !!playingFreeMovie.iframe_cropping,
                       show_live_viewer_count: !!playingFreeMovie.show_live_viewer_count,
                       skipProxy: true,
@@ -11395,100 +11397,74 @@ export default function App() {
                     <p className="text-[#00D1FF] font-black uppercase tracking-[0.2em] text-[10px] md:text-xs">Parsing Series Playlist M3U...</p>
                   </div>
                 )}
-                {playingFreeSeries.is_embed ? (
-                  <div className="absolute inset-0 w-full h-full bg-black">
-                    <iframe
-                      src={getAutoplayUrl(playingFreeSeries.play_url) || 'about:blank'}
-                      className="w-full h-full border-0"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                      allowFullScreen
-                      referrerPolicy="no-referrer"
-                      sandbox={isAntiPopupActive ? "allow-scripts allow-same-origin allow-presentation allow-forms allow-pointer-lock" : undefined}
-                    />
-                    {/* Floating Ad-Shield / Anti-Popup Controller */}
-                    <div className="absolute top-[20px] left-[20px] z-[99] pointer-events-auto flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={toggleAntiPopup}
-                        className={`w-8 h-8 rounded-full flex items-center justify-center backdrop-blur-md border transition-all duration-300 shadow-lg cursor-pointer ${
-                          isAntiPopupActive 
-                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/25' 
-                            : 'bg-rose-500/15 border-rose-500/30 text-rose-400 hover:bg-rose-500/25'
-                        }`}
-                        title={isAntiPopupActive ? "Disable Anti-Popup (If player fails)" : "Enable Anti-Popup AdBlocker"}
-                      >
-                        <Shield className={`w-4 h-4 ${isAntiPopupActive ? 'text-emerald-400' : 'text-rose-400 animate-pulse'}`} />
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  (!isM3uLoading && (freeSeriesActiveUrl || playingFreeSeries.play_url)) ? (
-                    <VideoPlayer 
-                      key={playingFreeSeries.id}
-                      initialTime={freeSeriesResumeTime}
-                      onProgressUpdate={(currentTime, duration) => {
-                        if (!playingFreeSeries) return;
-                        const seriesId = playingFreeSeries.id || playingFreeSeries.name;
-                        const epId = playingFreeEpisode?.id || 'ep';
-                        const epNum = playingFreeEpisode?.episode_num || '1';
-                        const epSeason = playingFreeEpisode?.season || selectedFreeSeason || '1';
-                        const epTitle = playingFreeEpisode?.display_title || playingFreeEpisode?.tmdb_title || playingFreeEpisode?.title || `Episode ${epNum}`;
+                {(!isM3uLoading && (freeSeriesActiveUrl || playingFreeSeries.play_url)) ? (
+                  <VideoPlayer 
+                    key={`${playingFreeSeries.id}-${getResellerAdjustedUrl(freeSeriesActiveUrl || playingFreeSeries.play_url)}`}
+                    initialTime={freeSeriesResumeTime}
+                    onProgressUpdate={(currentTime, duration) => {
+                      if (!playingFreeSeries) return;
+                      const seriesId = playingFreeSeries.id || playingFreeSeries.name;
+                      const epId = playingFreeEpisode?.id || 'ep';
+                      const epNum = playingFreeEpisode?.episode_num || '1';
+                      const epSeason = playingFreeEpisode?.season || selectedFreeSeason || '1';
+                      const epTitle = playingFreeEpisode?.display_title || playingFreeEpisode?.tmdb_title || playingFreeEpisode?.title || `Episode ${epNum}`;
 
-                        updatePlaybackProgress(
-                          `free_series_${seriesId}_${epId}`,
-                          'free_series',
-                          playingFreeSeries.name || 'Series',
-                          currentTime,
-                          duration,
-                          {
-                            subtitle: `S${epSeason}:E${epNum} • ${epTitle}`,
-                            poster_url: playingFreeSeries.poster_url,
-                            backdrop_url: playingFreeSeries.poster_url,
-                            itemData: playingFreeSeries,
-                            episodeId: epId,
-                            episodeNum: epNum,
-                            seasonNum: String(epSeason),
-                            episodeTitle: epTitle,
-                            playUrl: freeSeriesActiveUrl || playingFreeSeries.play_url
-                          }
-                        );
-                      }}
-                      options={{
-                        autoplay: true,
-                        controls: true,
-                        responsive: true,
-                        fluid: true,
-                        isLive: false,
-                        poster: playingFreeSeries.poster_url,
-                        is_embed: playingFreeSeries.is_embed,
-                        iframe_cropping: !!playingFreeSeries.iframe_cropping,
-                        show_live_viewer_count: !!playingFreeSeries.show_live_viewer_count,
-                        skipProxy: true,
-                        sources: [{
-                          src: getResellerAdjustedUrl(freeSeriesActiveUrl || playingFreeSeries.play_url),
-                          type: getResellerAdjustedUrl(freeSeriesActiveUrl || playingFreeSeries.play_url).includes('.m3u8') ? 'application/x-mpegURL' : 'video/mp4'
-                        }]
-                      }} 
-                      playingEpisode={playingFreeEpisode}
-                      nextEpisode={getNextFreeEpisode(playingFreeEpisode)}
-                      onPlayNext={handlePlayNextFreeEpisode}
-                      episodesMap={freeSeriesEpisodesMap || undefined}
-                      onSelectEpisode={handleSelectFreeEpisode}
-                      onDownloadEpisode={handleDownloadFreeEpisode}
-                      tmdbEpisodesMap={tmdbEpisodesMap}
-                      tmdbId={selectedFreeSeries?.tmdb_id || tmdbDetails?.id}
-                      isFree={true}
-                      onClose={() => {
-                        setPlayingFreeSeries(null);
-                        setFreeSeriesResumeTime(undefined);
-                      }}
-                    />
-                  ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center text-white/45 bg-black gap-2">
-                       <Tv size={42} className="text-white/20" />
-                       <span className="text-[10px] font-black uppercase tracking-widest text-[#00D1FF]/60">Streaming Source Empty</span>
-                    </div>
-                  )
+                      updatePlaybackProgress(
+                        `free_series_${seriesId}_${epId}`,
+                        'free_series',
+                        playingFreeSeries.name || 'Series',
+                        currentTime,
+                        duration,
+                        {
+                          subtitle: `S${epSeason}:E${epNum} • ${epTitle}`,
+                          poster_url: playingFreeSeries.poster_url,
+                          backdrop_url: playingFreeSeries.poster_url,
+                          itemData: playingFreeSeries,
+                          episodeId: epId,
+                          episodeNum: epNum,
+                          seasonNum: String(epSeason),
+                          episodeTitle: epTitle,
+                          playUrl: freeSeriesActiveUrl || playingFreeSeries.play_url
+                        }
+                      );
+                    }}
+                    options={{
+                      autoplay: true,
+                      controls: true,
+                      responsive: true,
+                      fluid: true,
+                      isLive: false,
+                      poster: playingFreeSeries.poster_url,
+                      is_embed: !!(playingFreeSeries.is_embed || playingFreeSeries.is_webpage),
+                      is_webpage: !!playingFreeSeries.is_webpage,
+                      sandbox_disabled: !!playingFreeSeries.sandbox_disabled,
+                      iframe_cropping: !!playingFreeSeries.iframe_cropping,
+                      show_live_viewer_count: !!playingFreeSeries.show_live_viewer_count,
+                      skipProxy: true,
+                      sources: [{
+                        src: getResellerAdjustedUrl(freeSeriesActiveUrl || playingFreeSeries.play_url),
+                        type: getResellerAdjustedUrl(freeSeriesActiveUrl || playingFreeSeries.play_url).includes('.m3u8') ? 'application/x-mpegURL' : 'video/mp4'
+                      }]
+                    }} 
+                    playingEpisode={playingFreeEpisode}
+                    nextEpisode={getNextFreeEpisode(playingFreeEpisode)}
+                    onPlayNext={handlePlayNextFreeEpisode}
+                    episodesMap={freeSeriesEpisodesMap || undefined}
+                    onSelectEpisode={handleSelectFreeEpisode}
+                    onDownloadEpisode={handleDownloadFreeEpisode}
+                    tmdbEpisodesMap={tmdbEpisodesMap}
+                    tmdbId={selectedFreeSeries?.tmdb_id || tmdbDetails?.id}
+                    isFree={true}
+                    onClose={() => {
+                      setPlayingFreeSeries(null);
+                      setFreeSeriesResumeTime(undefined);
+                    }}
+                  />
+                ) : (
+                  <div className="w-full h-full flex flex-col items-center justify-center text-white/45 bg-black gap-2">
+                     <Tv size={42} className="text-white/20" />
+                     <span className="text-[10px] font-black uppercase tracking-widest text-[#00D1FF]/60">Streaming Source Empty</span>
+                  </div>
                 )}
               </div>
             </motion.div>

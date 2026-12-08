@@ -13,8 +13,152 @@ const httpsAgent = new https.Agent({ rejectUnauthorized: false, keepAlive: true 
 
 // In-memory proxy cache for fast client navigation
 const proxyGenericCache = new Map<string, { data: any; expiry: number }>();
+const inFlightUpstreamRequests = new Map<string, Promise<any>>();
+const upstreamHostCooldownUntil = new Map<string, number>();
 const CACHE_TTL = 15 * 60 * 1000; // 15 minutes
+const HOST_503_COOLDOWN_MS = 20 * 1000; // 20 seconds cooldown after repeated 503s
 const redirectCheckCache = new Map<string, boolean>();
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const buildCanonicalUpstreamKey = (rawUrl: string, extraParams?: Record<string, any>): string => {
+  try {
+    const parsed = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`);
+    if (extraParams) {
+      for (const [k, v] of Object.entries(extraParams)) {
+        if (v !== undefined && v !== null && !parsed.searchParams.has(k)) {
+          parsed.searchParams.set(k, String(v));
+        }
+      }
+    }
+    const sortedEntries = Array.from(parsed.searchParams.entries()).sort(([a], [b]) => a.localeCompare(b));
+    const qs = sortedEntries.map(([k, v]) => `${k}=${v}`).join('&');
+    return `${parsed.origin}${parsed.pathname}?${qs}`;
+  } catch {
+    return rawUrl + (extraParams ? JSON.stringify(extraParams) : '');
+  }
+};
+
+const fetchUpstreamWithResilience = async (
+  rawUrl: string,
+  options: {
+    params?: Record<string, any>;
+    timeout?: number;
+    clientIp?: string;
+    cacheTtlMs?: number;
+    allowListCooldown?: boolean;
+  } = {}
+): Promise<{ data: any; fromCache: boolean; failed?: boolean }> => {
+  const {
+    params,
+    timeout = 45000,
+    clientIp = '',
+    cacheTtlMs = CACHE_TTL,
+    allowListCooldown = false,
+  } = options;
+
+  const canonicalKey = buildCanonicalUpstreamKey(rawUrl, params);
+  const cached = proxyGenericCache.get(canonicalKey);
+  if (cached && cached.expiry > Date.now()) {
+    return { data: cached.data, fromCache: true };
+  }
+
+  let hostKey = '';
+  try {
+    hostKey = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`).origin;
+  } catch {
+    hostKey = rawUrl;
+  }
+
+  // If this upstream IPTV host just returned repeated 503s, avoid hammering it during cooldown
+  const cooldownUntil = upstreamHostCooldownUntil.get(hostKey) || 0;
+  if (allowListCooldown && cooldownUntil > Date.now()) {
+    if (cached) return { data: cached.data, fromCache: true };
+    return { data: null, fromCache: false, failed: true };
+  }
+
+  // Deduplicate identical concurrent requests (e.g. /api/recently-added + /api/library-sync + /api/proxy)
+  const existingInFlight = inFlightUpstreamRequests.get(canonicalKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const requestPromise = (async () => {
+    const attemptProfiles: Array<Record<string, string>> = [
+      {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept': 'application/json, text/plain, */*',
+        'Accept-Language': 'en-US,en;q=0.9',
+        ...(clientIp && clientIp !== '127.0.0.1' && clientIp !== '::1' && clientIp !== 'localhost'
+          ? { 'X-Forwarded-For': clientIp, 'X-Real-IP': clientIp }
+          : {}),
+      },
+      {
+        // Many Xtream panels / reverse proxies reject X-Forwarded-For or browser UAs with 503
+        'User-Agent': 'IPTVSmartersPro',
+        'Accept': '*/*',
+      },
+      {
+        'User-Agent': 'Lavf/60.3.100',
+        'Accept': '*/*',
+      },
+    ];
+
+    let lastError: any = null;
+
+    for (let attempt = 0; attempt < attemptProfiles.length; attempt++) {
+      try {
+        const response = await axios.get(rawUrl, {
+          params,
+          timeout,
+          maxContentLength: 100 * 1024 * 1024,
+          httpsAgent,
+          headers: attemptProfiles[attempt],
+        });
+
+        if (response.status === 200 && response.data !== undefined && response.data !== null) {
+          upstreamHostCooldownUntil.delete(hostKey);
+          proxyGenericCache.set(canonicalKey, {
+            data: response.data,
+            expiry: Date.now() + cacheTtlMs,
+          });
+          return { data: response.data, fromCache: false };
+        }
+      } catch (err: any) {
+        lastError = err;
+        const status = err?.response?.status;
+        const isTransient =
+          status === 503 ||
+          status === 429 ||
+          status === 502 ||
+          status === 504 ||
+          err?.code === 'ECONNRESET' ||
+          err?.code === 'ETIMEDOUT';
+
+        if (!isTransient || attempt === attemptProfiles.length - 1) {
+          if (status === 503 || status === 429) {
+            upstreamHostCooldownUntil.set(hostKey, Date.now() + HOST_503_COOLDOWN_MS);
+          }
+          break;
+        }
+        await sleep(500 * (attempt + 1));
+      }
+    }
+
+    if (cached) {
+      return { data: cached.data, fromCache: true };
+    }
+
+    throw lastError || new Error('Upstream IPTV request failed');
+  })();
+
+  inFlightUpstreamRequests.set(canonicalKey, requestPromise);
+  try {
+    return await requestPromise;
+  } finally {
+    inFlightUpstreamRequests.delete(canonicalKey);
+  }
+};
 
 async function startServer() {
   const app = express();
@@ -46,66 +190,49 @@ async function startServer() {
       fullUrl = decodeURIComponent(url);
     } catch (_) {}
 
-    // In-memory cache lookup for repeated queries
-    const cacheKey = fullUrl + JSON.stringify(params);
-    const cached = proxyGenericCache.get(cacheKey);
-    if (cached && cached.expiry > Date.now()) {
-      res.setHeader('X-Cache-Lookup', 'HIT');
-      return res.json(cached.data);
-    }
+    const isListEndpoint = /action=(get_vod_streams|get_series|get_live_streams|get_vod_categories|get_series_categories|get_live_categories)/i.test(
+      buildCanonicalUpstreamKey(fullUrl, params)
+    );
+    const isInfoEndpoint = /action=(get_vod_info|get_series_info)/i.test(
+      buildCanonicalUpstreamKey(fullUrl, params)
+    );
 
     try {
-      const reqHeaders: Record<string, string> = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Accept': '*/*',
-      };
-
-      if (clientIp && clientIp !== '127.0.0.1' && clientIp !== '::1' && clientIp !== 'localhost') {
-        reqHeaders['X-Forwarded-For'] = clientIp;
-        reqHeaders['X-Real-IP'] = clientIp;
-      }
-
-      const response = await axios.get(fullUrl, {
+      const result = await fetchUpstreamWithResilience(fullUrl, {
         params,
         timeout: 35000,
-        maxContentLength: 100 * 1024 * 1024,
-        httpsAgent,
-        headers: reqHeaders,
+        clientIp,
+        cacheTtlMs: CACHE_TTL,
+        allowListCooldown: isListEndpoint,
       });
 
-      if (response.status === 200) {
-        proxyGenericCache.set(cacheKey, {
-          data: response.data,
-          expiry: Date.now() + CACHE_TTL,
-        });
+      if (result.failed) {
+        res.setHeader('X-Cache-Lookup', 'COOLDOWN');
+        return res.json(isListEndpoint ? [] : {});
       }
 
-      res.setHeader('X-Cache-Lookup', 'MISS');
-      res.json(response.data);
+      res.setHeader('X-Cache-Lookup', result.fromCache ? 'HIT' : 'MISS');
+      return res.json(result.data);
     } catch (error: any) {
-      if (cached) {
-        console.warn(`Upstream error (${error.message}), serving cache for: ${fullUrl}`);
-        return res.json(cached.data);
-      }
-
-      const isListEndpoint = /action=(get_vod_streams|get_series|get_live_streams|get_vod_categories|get_series_categories|get_live_categories)/i.test(fullUrl);
       if (isListEndpoint) {
-        console.warn(`[Proxy Fallback] Upstream error (${error.message}) on list endpoint, returning graceful empty list.`);
+        res.setHeader('X-Upstream-Fallback', 'EMPTY_LIST');
         return res.json([]);
       }
 
-      if (/action=(get_vod_info|get_series_info)/i.test(fullUrl)) {
+      if (isInfoEndpoint) {
+        res.setHeader('X-Upstream-Fallback', 'EMPTY_INFO');
         return res.json({});
       }
 
-      const status = error.response?.status || 500;
-      const data = error.response?.data || { error: "Failed to fetch from IPTV server", details: error.message };
-      res.status(status).json(data);
+      const status = error?.response?.status || 500;
+      const data = error?.response?.data || { error: "Failed to fetch from IPTV server", details: error?.message || 'Upstream unavailable' };
+      return res.status(status).json(data);
     }
   });
 
   // -------------------------------------------------------------
   // RECENTLY ADDED API (Top 100 with Posters & Metadata for instant homepage rendering)
+  // Shares deduplicated raw upstream cache with /api/library-sync & /api/proxy
   // -------------------------------------------------------------
   app.get("/api/recently-added", async (req, res) => {
     const { url, type = 'movies', limit: limitParam } = req.query;
@@ -113,10 +240,16 @@ async function startServer() {
 
     const limit = Math.min(parseInt(limitParam as string) || 100, 200);
     const action = type === 'series' ? 'get_series' : 'get_vod_streams';
-    
+
     let targetUrl = url;
     try { targetUrl = decodeURIComponent(url); } catch (_) {}
-    const parsed = new URL(targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`);
+
+    let parsed: URL;
+    try {
+      parsed = new URL(targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`);
+    } catch {
+      return res.status(400).json({ error: "Invalid upstream URL" });
+    }
     parsed.searchParams.set('action', action);
 
     const cacheKey = `recent_${type}_${parsed.origin}${parsed.searchParams.get('username')}_${limit}`;
@@ -125,30 +258,32 @@ async function startServer() {
       return res.json(cached.data);
     }
 
+    const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
+    const clientIp = rawIp.split(',')[0].trim();
+
     try {
-      const response = await axios.get(parsed.toString(), {
+      const upstream = await fetchUpstreamWithResilience(parsed.toString(), {
         timeout: 45000,
-        httpsAgent,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept': '*/*',
-        }
+        clientIp,
+        cacheTtlMs: CACHE_TTL,
+        allowListCooldown: true,
       });
 
-      if (Array.isArray(response.data)) {
-        let sorted = response.data;
-        if (type === 'series') {
-          sorted = [...response.data].sort((a, b) => (parseInt(b.last_modified) || 0) - (parseInt(a.last_modified) || 0));
-        } else {
-          sorted = [...response.data].sort((a, b) => (parseInt(b.added) || 0) - (parseInt(a.added) || 0));
-        }
+      if (!upstream.failed && Array.isArray(upstream.data)) {
+        const sorted =
+          type === 'series'
+            ? [...upstream.data].sort((a, b) => (parseInt(b.last_modified) || 0) - (parseInt(a.last_modified) || 0))
+            : [...upstream.data].sort((a, b) => (parseInt(b.added) || 0) - (parseInt(a.added) || 0));
         const topRecent = sorted.slice(0, limit);
-        proxyGenericCache.set(cacheKey, { data: topRecent, expiry: Date.now() + 15 * 60 * 1000 });
+        if (topRecent.length > 0) {
+          proxyGenericCache.set(cacheKey, { data: topRecent, expiry: Date.now() + CACHE_TTL });
+        }
         return res.json(topRecent);
       }
+
+      if (cached) return res.json(cached.data);
       return res.json([]);
-    } catch (err: any) {
-      console.warn(`[Recently-Added] Error fetching ${type}:`, err.message);
+    } catch {
       if (cached) return res.json(cached.data);
       return res.json([]);
     }
@@ -156,9 +291,7 @@ async function startServer() {
 
   // -------------------------------------------------------------
   // FULL LIBRARY SYNC API (For Search & Real Counts)
-  // Fetches COMPLETE list of VODs and Series using action=get_vod_streams and action=get_series.
-  // Immediately maps and keeps ONLY: stream_id, name, category_id, added, stream_type.
-  // COMPLETELY STRIPS OUT stream_icon (posters) & all heavy metadata to prevent size bloat.
+  // Reuses the shared deduplicated upstream cache (sequential fallback so IPTV panels never 503)
   // -------------------------------------------------------------
   app.get("/api/library-sync", async (req, res) => {
     const { url } = req.query;
@@ -166,12 +299,22 @@ async function startServer() {
 
     let targetUrl = url;
     try { targetUrl = decodeURIComponent(url); } catch (_) {}
-    const parsed = new URL(targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`);
+
+    let parsed: URL;
+    try {
+      parsed = new URL(targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`);
+    } catch {
+      return res.status(400).json({ error: "Invalid upstream URL" });
+    }
+
     const cacheKey = `library_sync_${parsed.origin}${parsed.searchParams.get('username')}`;
     const cached = proxyGenericCache.get(cacheKey);
     if (cached && cached.expiry > Date.now()) {
       return res.json(cached.data);
     }
+
+    const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
+    const clientIp = rawIp.split(',')[0].trim();
 
     try {
       const strippedMovies: Array<{ stream_id: string | number; name: string; category_id: string | number; added: number; stream_type: 'movie' }> = [];
@@ -183,52 +326,60 @@ async function startServer() {
       const seriesUrl = new URL(parsed.toString());
       seriesUrl.searchParams.set('action', 'get_series');
 
-      const [vodRes, seriesRes] = await Promise.all([
-        axios.get(vodUrl.toString(), {
+      // Sequential fetch (reuses in-flight/cached results from /api/recently-added without blasting parallel bursts)
+      let vodList: any[] = [];
+      try {
+        const vodRes = await fetchUpstreamWithResilience(vodUrl.toString(), {
           timeout: 60000,
-          httpsAgent,
-          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
-        }).catch(e => {
-          console.warn('[Library-Sync] VOD fetch warning:', e.message);
-          return { data: [] };
-        }),
-        axios.get(seriesUrl.toString(), {
-          timeout: 60000,
-          httpsAgent,
-          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
-        }).catch(e => {
-          console.warn('[Library-Sync] Series fetch warning:', e.message);
-          return { data: [] };
-        })
-      ]);
+          clientIp,
+          cacheTtlMs: CACHE_TTL,
+          allowListCooldown: true,
+        });
+        if (!vodRes.failed && Array.isArray(vodRes.data)) {
+          vodList = vodRes.data;
+        }
+      } catch {
+        vodList = [];
+      }
 
-      if (Array.isArray(vodRes.data)) {
-        for (const m of vodRes.data) {
-          const sId = m.stream_id || m.num;
-          if (sId && m.name) {
-            strippedMovies.push({
-              stream_id: sId,
-              name: String(m.name).trim(),
-              category_id: m.category_id || '0',
-              added: parseInt(m.added) || 0,
-              stream_type: 'movie'
-            });
-          }
+      let seriesList: any[] = [];
+      try {
+        const seriesRes = await fetchUpstreamWithResilience(seriesUrl.toString(), {
+          timeout: 60000,
+          clientIp,
+          cacheTtlMs: CACHE_TTL,
+          allowListCooldown: true,
+        });
+        if (!seriesRes.failed && Array.isArray(seriesRes.data)) {
+          seriesList = seriesRes.data;
+        }
+      } catch {
+        seriesList = [];
+      }
+
+      for (const m of vodList) {
+        const sId = m.stream_id || m.num;
+        if (sId && m.name) {
+          strippedMovies.push({
+            stream_id: sId,
+            name: String(m.name).trim(),
+            category_id: m.category_id || '0',
+            added: parseInt(m.added) || 0,
+            stream_type: 'movie'
+          });
         }
       }
 
-      if (Array.isArray(seriesRes.data)) {
-        for (const s of seriesRes.data) {
-          const sId = s.series_id || s.num;
-          if (sId && s.name) {
-            strippedSeries.push({
-              stream_id: sId,
-              name: String(s.name).trim(),
-              category_id: s.category_id || '0',
-              added: parseInt(s.last_modified) || parseInt(s.added) || 0,
-              stream_type: 'series'
-            });
-          }
+      for (const s of seriesList) {
+        const sId = s.series_id || s.num;
+        if (sId && s.name) {
+          strippedSeries.push({
+            stream_id: sId,
+            name: String(s.name).trim(),
+            category_id: s.category_id || '0',
+            added: parseInt(s.last_modified) || parseInt(s.added) || 0,
+            stream_type: 'series'
+          });
         }
       }
 
@@ -240,13 +391,23 @@ async function startServer() {
         syncedAt: Date.now()
       };
 
-      // Cache for 30 minutes in memory
-      proxyGenericCache.set(cacheKey, { data: payload, expiry: Date.now() + 30 * 60 * 1000 });
+      // Only cache for 30 minutes when real data was received (never lock in an empty 503 failure!)
+      if (strippedMovies.length > 0 || strippedSeries.length > 0) {
+        proxyGenericCache.set(cacheKey, { data: payload, expiry: Date.now() + 30 * 60 * 1000 });
+      } else if (cached) {
+        return res.json(cached.data);
+      }
+
       return res.json(payload);
-    } catch (err: any) {
-      console.warn('[Library-Sync] Error during library sync:', err.message);
+    } catch {
       if (cached) return res.json(cached.data);
-      return res.status(500).json({ error: "Failed to sync library", details: err.message });
+      return res.json({
+        movies: [],
+        series: [],
+        totalMovies: 0,
+        totalSeries: 0,
+        syncedAt: Date.now(),
+      });
     }
   });
 

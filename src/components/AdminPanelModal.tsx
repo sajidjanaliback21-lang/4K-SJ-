@@ -119,6 +119,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     download_url: '',
     is_embed: false,
     is_webpage: false,
+    sandbox_disabled: false,
     iframe_cropping: false,
     show_live_viewer_count: false,
     password: '',
@@ -140,6 +141,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     playlist_url: '',
     is_embed: false,
     is_webpage: false,
+    sandbox_disabled: false,
     iframe_cropping: false,
     show_live_viewer_count: false,
     password: '',
@@ -522,6 +524,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         download_url: '',
         is_embed: false,
         is_webpage: false,
+        sandbox_disabled: false,
         iframe_cropping: false,
         show_live_viewer_count: false,
         password: '',
@@ -544,8 +547,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       poster_url: movie.poster_url || '',
       play_url: movie.play_url || '',
       download_url: movie.download_url || '',
-      is_embed: !!movie.is_embed,
-      is_webpage: !!movie.is_webpage,
+      is_embed: !!(movie.is_embed || movie.is_webpage),
+      is_webpage: !!(movie.is_webpage || movie.is_embed),
+      sandbox_disabled: !!movie.sandbox_disabled,
       iframe_cropping: !!movie.iframe_cropping,
       show_live_viewer_count: !!movie.show_live_viewer_count,
       password: movie.password || '',
@@ -655,6 +659,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         playlist_url: '',
         is_embed: false,
         is_webpage: false,
+        sandbox_disabled: false,
         iframe_cropping: false,
         show_live_viewer_count: false,
         password: '',
@@ -679,8 +684,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       play_url: series.play_url || '',
       download_url: series.download_url || '',
       playlist_url: series.playlist_url || '',
-      is_embed: !!series.is_embed,
-      is_webpage: !!series.is_webpage,
+      is_embed: !!(series.is_embed || series.is_webpage),
+      is_webpage: !!(series.is_webpage || series.is_embed),
+      sandbox_disabled: !!series.sandbox_disabled,
       iframe_cropping: !!series.iframe_cropping,
       show_live_viewer_count: !!series.show_live_viewer_count,
       password: series.password || '',
@@ -2064,10 +2070,13 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           download_url: '',
                           is_embed: false,
                           is_webpage: false,
+                          sandbox_disabled: false,
                           iframe_cropping: false,
                           show_live_viewer_count: false,
                           password: '',
-                          available_for_resellers: true
+                          available_for_resellers: true,
+                          expires_at: '',
+                          duration_days: 'none'
                         });
                       }}
                       className="text-xs text-rose-400 hover:underline font-bold"
@@ -2225,25 +2234,34 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
                 {/* Checkbox Options */}
                 <div className="flex flex-wrap gap-4 pt-1">
-                  <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer">
+                  <label className="flex items-center gap-2 text-xs text-white/75 cursor-pointer hover:text-white">
                     <input
                       type="checkbox"
-                      checked={movieForm.is_embed}
-                      onChange={(e) => setMovieForm({ ...movieForm, is_embed: e.target.checked })}
+                      checked={!!(movieForm.is_embed || movieForm.is_webpage)}
+                      onChange={(e) => setMovieForm({ ...movieForm, is_embed: e.target.checked, is_webpage: e.target.checked })}
                       className="w-3.5 h-3.5 rounded accent-cyan-500"
                     />
-                    <span>Is Embed / iframe Video</span>
+                    <span>Embed / Webpage</span>
                   </label>
-                  <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer">
+                  <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer hover:text-white" title="Crops 90px top frame to hide website banners, headers, and ads">
                     <input
                       type="checkbox"
                       checked={movieForm.iframe_cropping}
                       onChange={(e) => setMovieForm({ ...movieForm, iframe_cropping: e.target.checked })}
-                      className="w-3.5 h-3.5 rounded accent-cyan-500"
+                      className="w-3.5 h-3.5 rounded accent-amber-500"
                     />
-                    <span>Crop Video Frame (Hide Headers/Ads)</span>
+                    <span className="text-amber-300 font-semibold">Crop Video Frame (Hide Headers/Ads)</span>
                   </label>
-                  <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer">
+                  <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer hover:text-white" title="Sandbox mode blocks popup ads and unwanted redirects inside embed/webpage streams">
+                    <input
+                      type="checkbox"
+                      checked={!movieForm.sandbox_disabled}
+                      onChange={(e) => setMovieForm({ ...movieForm, sandbox_disabled: !e.target.checked })}
+                      className="w-3.5 h-3.5 rounded accent-emerald-500"
+                    />
+                    <span className="text-emerald-400 font-semibold">Anti-Ad Sandbox (Ads Off)</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer hover:text-white">
                     <input
                       type="checkbox"
                       checked={movieForm.available_for_resellers}
@@ -2299,7 +2317,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         <div className="flex-1 min-w-0">
                           <h5 className="text-xs font-bold text-white truncate">{m.name}</h5>
                           <div className="flex items-center gap-2 text-[10px] text-white/50 mt-1 flex-wrap">
-                            {m.is_embed && <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[9px] font-bold">EMBED</span>}
+                            {(m.is_embed || m.is_webpage) && <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[9px] font-bold">{m.is_webpage ? 'EMBED / WEBPAGE' : 'EMBED'}</span>}
                             {m.password && <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold">LOCK</span>}
                             {m.available_for_resellers !== false && <span className="text-emerald-400">Reseller OK</span>}
                             {m.expires_at ? (
@@ -2396,10 +2414,13 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           playlist_url: '',
                           is_embed: false,
                           is_webpage: false,
+                          sandbox_disabled: false,
                           iframe_cropping: false,
                           show_live_viewer_count: false,
                           password: '',
                           available_for_resellers: true,
+                          expires_at: '',
+                          duration_days: 'none',
                           episodes: []
                         });
                       }}
@@ -2626,6 +2647,46 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   )}
                 </div>
 
+                {/* Checkbox Options */}
+                <div className="flex flex-wrap gap-4 pt-1">
+                  <label className="flex items-center gap-2 text-xs text-white/75 cursor-pointer hover:text-white">
+                    <input
+                      type="checkbox"
+                      checked={!!(seriesForm.is_embed || seriesForm.is_webpage)}
+                      onChange={(e) => setSeriesForm({ ...seriesForm, is_embed: e.target.checked, is_webpage: e.target.checked })}
+                      className="w-3.5 h-3.5 rounded accent-purple-500"
+                    />
+                    <span>Embed / Webpage</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer hover:text-white" title="Crops 90px top frame to hide website banners, headers, and ads">
+                    <input
+                      type="checkbox"
+                      checked={seriesForm.iframe_cropping}
+                      onChange={(e) => setSeriesForm({ ...seriesForm, iframe_cropping: e.target.checked })}
+                      className="w-3.5 h-3.5 rounded accent-amber-500"
+                    />
+                    <span className="text-amber-300 font-semibold">Crop Video Frame (Hide Headers/Ads)</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer hover:text-white" title="Sandbox mode blocks popup ads and unwanted redirects inside embed/webpage streams">
+                    <input
+                      type="checkbox"
+                      checked={!seriesForm.sandbox_disabled}
+                      onChange={(e) => setSeriesForm({ ...seriesForm, sandbox_disabled: !e.target.checked })}
+                      className="w-3.5 h-3.5 rounded accent-emerald-500"
+                    />
+                    <span className="text-emerald-400 font-semibold">Anti-Ad Sandbox (Ads Off)</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-white/70 cursor-pointer hover:text-white">
+                    <input
+                      type="checkbox"
+                      checked={seriesForm.available_for_resellers}
+                      onChange={(e) => setSeriesForm({ ...seriesForm, available_for_resellers: e.target.checked })}
+                      className="w-3.5 h-3.5 rounded accent-purple-500"
+                    />
+                    <span>Available to Resellers</span>
+                  </label>
+                </div>
+
                 <div className="flex justify-end pt-2">
                   <button
                     onClick={handleSaveSeries}
@@ -2671,6 +2732,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         <div className="flex-1 min-w-0">
                           <h5 className="text-xs font-bold text-white truncate">{s.name}</h5>
                           <div className="flex items-center gap-2 text-[10px] text-white/50 mt-1 flex-wrap">
+                            {(s.is_embed || s.is_webpage) && <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[9px] font-bold">{s.is_webpage ? 'EMBED / WEBPAGE' : 'EMBED'}</span>}
                             {s.episodes?.length > 0 && <span className="text-purple-400 font-bold">{s.episodes.length} Episodes</span>}
                             {s.playlist_url && <span className="text-cyan-400 font-bold">M3U Playlist</span>}
                             {s.password && <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold">LOCK</span>}
