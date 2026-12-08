@@ -162,12 +162,57 @@ export const xtreamApi = {
     try {
       const response = await axios.get('/api/recently-added', {
         params: { url, type, limit },
-        timeout: 30000
+        timeout: 60000
       });
       return Array.isArray(response.data) ? response.data : [];
     } catch (e: any) {
       console.warn(`[API] Recently added fetch error for ${type}:`, e.message);
       return [];
+    }
+  },
+
+  // Fast Paginated Server Catalog: Fetches lightweight page (~40-80 items) from server disk/RAM cache
+  getCatalogPage: async (
+    creds: XtreamCredentials,
+    type: 'movies' | 'series' | 'live',
+    categoryId: string = '0',
+    offset: number = 0,
+    limit: number = 80,
+    q: string = ''
+  ): Promise<{ items: any[]; total: number; offset: number; limit: number; hasMore: boolean; syncedAt: number; fromDiskCache: boolean }> => {
+    const host = sanitizeHost(creds.host);
+    const url = `${host}/player_api.php?username=${creds.username}&password=${creds.password}`;
+    try {
+      const response = await axios.get('/api/catalog', {
+        params: { url, type, category_id: categoryId || '0', offset, limit, q },
+        timeout: 60000
+      });
+      if (response.data && Array.isArray(response.data.items)) {
+        return response.data;
+      }
+      return { items: [], total: 0, offset, limit, hasMore: false, syncedAt: 0, fromDiskCache: false };
+    } catch (e: any) {
+      console.warn(`[API] Catalog page fetch error (${type}/${categoryId}):`, e.message);
+      return { items: [], total: 0, offset, limit, hasMore: false, syncedAt: 0, fromDiskCache: false };
+    }
+  },
+
+  // Force server-side Hugging Face disk catalog sync
+  triggerServerCatalogRefresh: async (creds: XtreamCredentials): Promise<{
+    success: boolean;
+    totalMovies?: number;
+    totalSeries?: number;
+    totalLive?: number;
+    syncedAt?: number;
+  }> => {
+    const host = sanitizeHost(creds.host);
+    const url = `${host}/player_api.php?username=${creds.username}&password=${creds.password}`;
+    try {
+      const response = await axios.post('/api/catalog/sync', { url }, { timeout: 120000 });
+      return response.data || { success: false };
+    } catch (e: any) {
+      console.warn(`[API] Server catalog sync notice:`, e.message);
+      return { success: false };
     }
   },
 
@@ -179,7 +224,7 @@ export const xtreamApi = {
     try {
       const response = await axios.get('/api/search-index', {
         params: { url, type },
-        timeout: 45000
+        timeout: 60000
       });
       return Array.isArray(response.data) ? response.data : [];
     } catch (e: any) {
@@ -201,7 +246,7 @@ export const xtreamApi = {
     try {
       const response = await axios.get('/api/library-sync', {
         params: { url },
-        timeout: 60000
+        timeout: 90000
       });
       if (response.data && Array.isArray(response.data.movies)) {
         return response.data;

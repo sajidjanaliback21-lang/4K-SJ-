@@ -867,6 +867,12 @@ export default function App() {
   const [totalMovieCount, setTotalMovieCount] = useState(0);
   const [totalSeriesCount, setTotalSeriesCount] = useState(0);
   const [totalLiveCount, setTotalLiveCount] = useState(0);
+  const loadedMovieCategoryRef = React.useRef<string | null>(null);
+  const loadedSeriesCategoryRef = React.useRef<string | null>(null);
+  const [movieCatHasMore, setMovieCatHasMore] = useState<boolean>(true);
+  const [seriesCatHasMore, setSeriesCatHasMore] = useState<boolean>(true);
+  const loadingMoreMoviesRef = React.useRef<boolean>(false);
+  const loadingMoreSeriesRef = React.useRef<boolean>(false);
   const [homeData, setHomeData] = useState<{
     popularMovies: any[],
     popularSeries: any[]
@@ -2445,6 +2451,8 @@ export default function App() {
   // Only call API for Categories + Top 100 'Recently Added' Items with posters & metadata
   // Homepage renders instantly!
   useEffect(() => {
+    const wasInitial = isInitialMount.current;
+    const credsPrefix = `${creds?.host || ''}|${creds?.username || ''}`;
     const initData = async () => {
       setLoadingHome(true);
       setError(null);
@@ -2487,9 +2495,17 @@ export default function App() {
             if (cachedCategories.liveCategories?.length) setLiveCategories(cachedCategories.liveCategories);
           }
 
-          if (cachedRecent && (cachedRecent.movies?.length || cachedRecent.series?.length)) {
-            setMovieItems(cachedRecent.movies || []);
-            setSeriesItems(cachedRecent.series || []);
+          if (wasInitial && cachedRecent && (cachedRecent.movies?.length || cachedRecent.series?.length)) {
+            if (cachedRecent.movies?.length) {
+              setMovieItems(cachedRecent.movies);
+              loadedMovieCategoryRef.current = `${credsPrefix}|0`;
+              setMovieCatHasMore(true);
+            }
+            if (cachedRecent.series?.length) {
+              setSeriesItems(cachedRecent.series);
+              loadedSeriesCategoryRef.current = `${credsPrefix}|0`;
+              setSeriesCatHasMore(true);
+            }
             const homePopular = {
               popularMovies: (cachedRecent.movies || []).slice(0, 30),
               popularSeries: (cachedRecent.series || []).slice(0, 30)
@@ -2551,7 +2567,7 @@ export default function App() {
         }).catch(() => {});
         if (!cachedRecent) setIntroProgress(60);
 
-        // 3. Lazy Load Top 100 'Recently Added' Items (with posters & metadata)
+        // 3. Lazy Load Top 100 'Recently Added' Items (with posters & metadata) from HF Disk Cache
         setLoadingMovies(true);
         setLoadingSeries(true);
         const [topMovies, topSeries] = await Promise.all([
@@ -2564,11 +2580,15 @@ export default function App() {
         setLoadingMovies(false);
         setLoadingSeries(false);
 
-        if (Array.isArray(topMovies) && topMovies.length > 0) {
+        if (Array.isArray(topMovies) && topMovies.length > 0 && selectedMovieCategory === '0') {
           setMovieItems(topMovies);
+          loadedMovieCategoryRef.current = `${credsPrefix}|0`;
+          setMovieCatHasMore(true);
         }
-        if (Array.isArray(topSeries) && topSeries.length > 0) {
+        if (Array.isArray(topSeries) && topSeries.length > 0 && selectedSeriesCategory === '0') {
           setSeriesItems(topSeries);
+          loadedSeriesCategoryRef.current = `${credsPrefix}|0`;
+          setSeriesCatHasMore(true);
         }
 
         // 4. Render Homepage Instantly with Top 100 items
@@ -2699,23 +2719,30 @@ export default function App() {
     loadTrendingContent();
   }, [selectedTrendingRegion]);
 
-  // Fetch Movie items when category changes
+  // Fetch Movie items when category or tab changes (lightweight paginated slice from HF disk cache)
   useEffect(() => {
     if (selectedMovieCategory === 'favorites') return;
-    // Skip if it's initial mount and category is 0 (already fetched in initData)
-    // Also skip if we already have items for category 0
-    if (selectedMovieCategory === '0' && movieItems.length > 0) return;
+    const targetKey = `${creds?.host || ''}|${creds?.username || ''}|${selectedMovieCategory}`;
+    if (loadedMovieCategoryRef.current === targetKey && movieItems.length > 0) return;
 
     let isMounted = true;
     const fetchMovies = async () => {
-      setLoadingMovies(true);
+      const isCategoryChange = loadedMovieCategoryRef.current !== targetKey;
+      if (isCategoryChange || movieItems.length === 0) {
+        setLoadingMovies(true);
+      }
       setError(null);
       try {
-        const data = await xtreamApi.getMovies(creds, selectedMovieCategory);
+        const page = await xtreamApi.getCatalogPage(creds, 'movies', selectedMovieCategory, 0, 80);
         if (!isMounted) return;
-        if (Array.isArray(data)) {
-          const sortedData = [...data].sort((a: any, b: any) => (parseInt(b.added) || 0) - (parseInt(a.added) || 0));
-          setMovieItems(sortedData);
+        if (Array.isArray(page.items) && page.items.length > 0) {
+          setMovieItems(page.items);
+          setMovieCatHasMore(!!page.hasMore);
+          loadedMovieCategoryRef.current = targetKey;
+        } else if (page.fromDiskCache && page.total === 0) {
+          setMovieItems([]);
+          setMovieCatHasMore(false);
+          loadedMovieCategoryRef.current = targetKey;
         }
       } catch (err: any) {
         console.warn("Notice: could not fetch movies for category:", err?.message || err);
@@ -2725,24 +2752,32 @@ export default function App() {
     };
     fetchMovies();
     return () => { isMounted = false; };
-  }, [creds, selectedMovieCategory]);
+  }, [creds, selectedMovieCategory, activeTab]);
 
-  // Fetch Series items when category changes
+  // Fetch Series items when category or tab changes (lightweight paginated slice from HF disk cache)
   useEffect(() => {
     if (selectedSeriesCategory === 'favorites') return;
-    // Skip if it's initial mount and category is 0 (already fetched in initData)
-    if (selectedSeriesCategory === '0' && seriesItems.length > 0) return;
+    const targetKey = `${creds?.host || ''}|${creds?.username || ''}|${selectedSeriesCategory}`;
+    if (loadedSeriesCategoryRef.current === targetKey && seriesItems.length > 0) return;
 
     let isMounted = true;
     const fetchSeries = async () => {
-      setLoadingSeries(true);
+      const isCategoryChange = loadedSeriesCategoryRef.current !== targetKey;
+      if (isCategoryChange || seriesItems.length === 0) {
+        setLoadingSeries(true);
+      }
       setError(null);
       try {
-        const data = await xtreamApi.getSeries(creds, selectedSeriesCategory);
+        const page = await xtreamApi.getCatalogPage(creds, 'series', selectedSeriesCategory, 0, 80);
         if (!isMounted) return;
-        if (Array.isArray(data)) {
-          const sortedData = [...data].sort((a: any, b: any) => (parseInt(b.last_modified) || 0) - (parseInt(a.last_modified) || 0));
-          setSeriesItems(sortedData);
+        if (Array.isArray(page.items) && page.items.length > 0) {
+          setSeriesItems(page.items);
+          setSeriesCatHasMore(!!page.hasMore);
+          loadedSeriesCategoryRef.current = targetKey;
+        } else if (page.fromDiskCache && page.total === 0) {
+          setSeriesItems([]);
+          setSeriesCatHasMore(false);
+          loadedSeriesCategoryRef.current = targetKey;
         }
       } catch (err: any) {
         console.warn("Notice: could not fetch series for category:", err?.message || err);
@@ -2752,7 +2787,7 @@ export default function App() {
     };
     fetchSeries();
     return () => { isMounted = false; };
-  }, [creds, selectedSeriesCategory]);
+  }, [creds, selectedSeriesCategory, activeTab]);
 
   // Fetch Live TV items when category changes or when live tab is active and items are empty
   useEffect(() => {
@@ -2811,10 +2846,18 @@ export default function App() {
     showToast("Server se naya content refresh ho raha hai...", "info");
 
     try {
-      // 1. Clear cached local home data
+      // 1. Trigger server-side Hugging Face disk catalog sync first
+      if (creds) {
+        try {
+          await xtreamApi.triggerServerCatalogRefresh(creds);
+        } catch (srvErr) {
+          console.warn("Server catalog refresh notice:", srvErr);
+        }
+      }
+
+      // 2. Clear cached local home data & refresh categories + library
       localStorage.removeItem('iptv_home_cache');
 
-      // 2. Refresh categories and playlist directly in browser
       if (creds) {
         let mCats: Category[] = [];
         let sCats: Category[] = [];
@@ -2880,14 +2923,37 @@ export default function App() {
         let refreshedMovies: any[] = [];
         let refreshedSeries: any[] = [];
         try {
+          const credsPrefix = `${creds?.host || ''}|${creds?.username || ''}`;
           const [topM, topS] = await Promise.all([
             xtreamApi.getRecentlyAdded(creds, 'movies', 100),
             xtreamApi.getRecentlyAdded(creds, 'series', 100)
           ]);
           refreshedMovies = topM || [];
           refreshedSeries = topS || [];
-          if (refreshedMovies.length > 0) setMovieItems(refreshedMovies);
-          if (refreshedSeries.length > 0) setSeriesItems(refreshedSeries);
+          if (selectedMovieCategory === '0' && refreshedMovies.length > 0) {
+            setMovieItems(refreshedMovies);
+            loadedMovieCategoryRef.current = `${credsPrefix}|0`;
+            setMovieCatHasMore(true);
+          } else if (selectedMovieCategory !== '0' && selectedMovieCategory !== 'favorites') {
+            const mPage = await xtreamApi.getCatalogPage(creds, 'movies', selectedMovieCategory, 0, 80);
+            if (mPage.items.length > 0) {
+              setMovieItems(mPage.items);
+              setMovieCatHasMore(!!mPage.hasMore);
+              loadedMovieCategoryRef.current = `${credsPrefix}|${selectedMovieCategory}`;
+            }
+          }
+          if (selectedSeriesCategory === '0' && refreshedSeries.length > 0) {
+            setSeriesItems(refreshedSeries);
+            loadedSeriesCategoryRef.current = `${credsPrefix}|0`;
+            setSeriesCatHasMore(true);
+          } else if (selectedSeriesCategory !== '0' && selectedSeriesCategory !== 'favorites') {
+            const sPage = await xtreamApi.getCatalogPage(creds, 'series', selectedSeriesCategory, 0, 80);
+            if (sPage.items.length > 0) {
+              setSeriesItems(sPage.items);
+              setSeriesCatHasMore(!!sPage.hasMore);
+              loadedSeriesCategoryRef.current = `${credsPrefix}|${selectedSeriesCategory}`;
+            }
+          }
         } catch (recErr) {
           console.warn("Failed to fetch recently added during refresh:", recErr);
         }
@@ -3765,15 +3831,15 @@ export default function App() {
         .filter((fav: any) => fav.type === currentType)
         .map((fav: any) => fav.itemData);
     } else if (activeTab === 'movies') {
-      // In-Category Search across full library when on 'All Movies' (0)
-      if (inCategorySearchQuery.trim() && currentSelectedCategory === '0' && fullLibraryMovies.length > 0) {
+      // In-Category Search across full library for any category
+      if (inCategorySearchQuery.trim() && currentSelectedCategory !== 'favorites' && fullLibraryMovies.length > 0) {
         itemsToFilter = fullLibraryMovies;
       } else {
         itemsToFilter = movieItems;
       }
     } else if (activeTab === 'series') {
-      // In-Category Search across full library when on 'All Series' (0)
-      if (inCategorySearchQuery.trim() && currentSelectedCategory === '0' && fullLibrarySeries.length > 0) {
+      // In-Category Search across full library for any category
+      if (inCategorySearchQuery.trim() && currentSelectedCategory !== 'favorites' && fullLibrarySeries.length > 0) {
         itemsToFilter = fullLibrarySeries;
       } else {
         itemsToFilter = seriesItems;
@@ -3825,13 +3891,13 @@ export default function App() {
         .filter((fav: any) => fav.type === currentType)
         .map((fav: any) => fav.itemData);
     } else if (activeTab === 'movies') {
-      if (inCategorySearchQuery.trim() && currentSelectedCategory === '0' && fullLibraryMovies.length > 0) {
+      if (inCategorySearchQuery.trim() && currentSelectedCategory !== 'favorites' && fullLibraryMovies.length > 0) {
         itemsToFilter = fullLibraryMovies;
       } else {
         itemsToFilter = movieItems;
       }
     } else if (activeTab === 'series') {
-      if (inCategorySearchQuery.trim() && currentSelectedCategory === '0' && fullLibrarySeries.length > 0) {
+      if (inCategorySearchQuery.trim() && currentSelectedCategory !== 'favorites' && fullLibrarySeries.length > 0) {
         itemsToFilter = fullLibrarySeries;
       } else {
         itemsToFilter = seriesItems;
@@ -3855,8 +3921,13 @@ export default function App() {
         return nameMatch;
       });
     }
-    return visibleCount < filtered.length;
-  }, [activeTab, movieItems, seriesItems, liveItems, fullLibraryMovies, fullLibrarySeries, searchQuery, inCategorySearchQuery, visibleCount, selectedMovieCategory, selectedSeriesCategory, selectedLiveCategory, favorites, isLoggedIn]);
+    const serverHasMore =
+      !searchQuery.trim() &&
+      !inCategorySearchQuery.trim() &&
+      currentSelectedCategory !== 'favorites' &&
+      ((activeTab === 'movies' && movieCatHasMore) || (activeTab === 'series' && seriesCatHasMore));
+    return visibleCount < filtered.length || serverHasMore;
+  }, [activeTab, movieItems, seriesItems, liveItems, fullLibraryMovies, fullLibrarySeries, searchQuery, inCategorySearchQuery, visibleCount, selectedMovieCategory, selectedSeriesCategory, selectedLiveCategory, favorites, isLoggedIn, movieCatHasMore, seriesCatHasMore]);
 
   // Rule 3: On-Demand Poster & Stream URL Enrichment for Search Matches
   // When search yields matches (top 30), ONLY THEN fetch their posters and stream URLs on demand
@@ -3995,13 +4066,53 @@ export default function App() {
     setInCategorySearchQuery('');
   }, [selectedMovieCategory, selectedSeriesCategory, selectedLiveCategory]);
 
-  // Infinite scroll observer
+  // Infinite scroll observer + automatic server-side page loading
   useEffect(() => {
     if (currentLoading) return;
-    
+
+    const loadNextServerPageIfNeeded = async (nextVisible: number) => {
+      if (searchQuery.trim() || inCategorySearchQuery.trim() || currentSelectedCategory === 'favorites') return;
+
+      if (activeTab === 'movies' && movieCatHasMore && !loadingMoreMoviesRef.current && nextVisible + 20 >= movieItems.length) {
+        loadingMoreMoviesRef.current = true;
+        try {
+          const page = await xtreamApi.getCatalogPage(creds, 'movies', selectedMovieCategory, movieItems.length, 80);
+          if (page.items.length > 0) {
+            setMovieItems(prev => {
+              const seen = new Set(prev.map(i => String(i.stream_id)));
+              const fresh = page.items.filter((i: any) => !seen.has(String(i.stream_id)));
+              return [...prev, ...fresh];
+            });
+          }
+          setMovieCatHasMore(!!page.hasMore);
+        } finally {
+          loadingMoreMoviesRef.current = false;
+        }
+      } else if (activeTab === 'series' && seriesCatHasMore && !loadingMoreSeriesRef.current && nextVisible + 20 >= seriesItems.length) {
+        loadingMoreSeriesRef.current = true;
+        try {
+          const page = await xtreamApi.getCatalogPage(creds, 'series', selectedSeriesCategory, seriesItems.length, 80);
+          if (page.items.length > 0) {
+            setSeriesItems(prev => {
+              const seen = new Set(prev.map(i => String((i as any).series_id || (i as any).stream_id)));
+              const fresh = page.items.filter((i: any) => !seen.has(String(i.series_id || i.stream_id)));
+              return [...prev, ...fresh];
+            });
+          }
+          setSeriesCatHasMore(!!page.hasMore);
+        } finally {
+          loadingMoreSeriesRef.current = false;
+        }
+      }
+    };
+
     const observer = new IntersectionObserver((entries) => {
       if (entries[0].isIntersecting && !currentLoading) {
-        setVisibleCount(prev => prev + 40);
+        setVisibleCount(prev => {
+          const next = prev + 40;
+          loadNextServerPageIfNeeded(next).catch(() => {});
+          return next;
+        });
       }
     }, { threshold: 0.1 });
 
@@ -4010,7 +4121,7 @@ export default function App() {
     }
 
     return () => observer.disconnect();
-  }, [currentLoading, activeTab, selectedMovieCategory, selectedSeriesCategory, selectedLiveCategory, searchQuery, inCategorySearchQuery]);
+  }, [currentLoading, activeTab, selectedMovieCategory, selectedSeriesCategory, selectedLiveCategory, currentSelectedCategory, searchQuery, inCategorySearchQuery, movieItems.length, seriesItems.length, movieCatHasMore, seriesCatHasMore, creds]);
 
   const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();

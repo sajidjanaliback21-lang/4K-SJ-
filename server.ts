@@ -2,163 +2,23 @@ import express from "express";
 import { createServer as createViteServer } from "vite";
 import axios from "axios";
 import path from "path";
-import { fileURLToPath } from "url";
 import https from "https";
 import compression from "compression";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import {
+  proxyGenericCache,
+  buildCanonicalUpstreamKey,
+  fetchUpstreamWithResilience,
+  parseXtreamProfileFromUrl,
+  ensureCatalogAvailable,
+  syncCatalog,
+  queryCatalogPage,
+  getCatalogStatusSummary,
+  initCatalogStoreOnStartup,
+} from "./server/catalogStore.ts";
 
 const httpsAgent = new https.Agent({ rejectUnauthorized: false, keepAlive: true });
-
-// In-memory proxy cache for fast client navigation
-const proxyGenericCache = new Map<string, { data: any; expiry: number }>();
-const inFlightUpstreamRequests = new Map<string, Promise<any>>();
-const upstreamHostCooldownUntil = new Map<string, number>();
 const CACHE_TTL = 15 * 60 * 1000; // 15 minutes
-const HOST_503_COOLDOWN_MS = 20 * 1000; // 20 seconds cooldown after repeated 503s
 const redirectCheckCache = new Map<string, boolean>();
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const buildCanonicalUpstreamKey = (rawUrl: string, extraParams?: Record<string, any>): string => {
-  try {
-    const parsed = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`);
-    if (extraParams) {
-      for (const [k, v] of Object.entries(extraParams)) {
-        if (v !== undefined && v !== null && !parsed.searchParams.has(k)) {
-          parsed.searchParams.set(k, String(v));
-        }
-      }
-    }
-    const sortedEntries = Array.from(parsed.searchParams.entries()).sort(([a], [b]) => a.localeCompare(b));
-    const qs = sortedEntries.map(([k, v]) => `${k}=${v}`).join('&');
-    return `${parsed.origin}${parsed.pathname}?${qs}`;
-  } catch {
-    return rawUrl + (extraParams ? JSON.stringify(extraParams) : '');
-  }
-};
-
-const fetchUpstreamWithResilience = async (
-  rawUrl: string,
-  options: {
-    params?: Record<string, any>;
-    timeout?: number;
-    clientIp?: string;
-    cacheTtlMs?: number;
-    allowListCooldown?: boolean;
-  } = {}
-): Promise<{ data: any; fromCache: boolean; failed?: boolean }> => {
-  const {
-    params,
-    timeout = 45000,
-    clientIp = '',
-    cacheTtlMs = CACHE_TTL,
-    allowListCooldown = false,
-  } = options;
-
-  const canonicalKey = buildCanonicalUpstreamKey(rawUrl, params);
-  const cached = proxyGenericCache.get(canonicalKey);
-  if (cached && cached.expiry > Date.now()) {
-    return { data: cached.data, fromCache: true };
-  }
-
-  let hostKey = '';
-  try {
-    hostKey = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`).origin;
-  } catch {
-    hostKey = rawUrl;
-  }
-
-  // If this upstream IPTV host just returned repeated 503s, avoid hammering it during cooldown
-  const cooldownUntil = upstreamHostCooldownUntil.get(hostKey) || 0;
-  if (allowListCooldown && cooldownUntil > Date.now()) {
-    if (cached) return { data: cached.data, fromCache: true };
-    return { data: null, fromCache: false, failed: true };
-  }
-
-  // Deduplicate identical concurrent requests (e.g. /api/recently-added + /api/library-sync + /api/proxy)
-  const existingInFlight = inFlightUpstreamRequests.get(canonicalKey);
-  if (existingInFlight) {
-    return existingInFlight;
-  }
-
-  const requestPromise = (async () => {
-    const attemptProfiles: Array<Record<string, string>> = [
-      {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'application/json, text/plain, */*',
-        'Accept-Language': 'en-US,en;q=0.9',
-        ...(clientIp && clientIp !== '127.0.0.1' && clientIp !== '::1' && clientIp !== 'localhost'
-          ? { 'X-Forwarded-For': clientIp, 'X-Real-IP': clientIp }
-          : {}),
-      },
-      {
-        // Many Xtream panels / reverse proxies reject X-Forwarded-For or browser UAs with 503
-        'User-Agent': 'IPTVSmartersPro',
-        'Accept': '*/*',
-      },
-      {
-        'User-Agent': 'Lavf/60.3.100',
-        'Accept': '*/*',
-      },
-    ];
-
-    let lastError: any = null;
-
-    for (let attempt = 0; attempt < attemptProfiles.length; attempt++) {
-      try {
-        const response = await axios.get(rawUrl, {
-          params,
-          timeout,
-          maxContentLength: 100 * 1024 * 1024,
-          httpsAgent,
-          headers: attemptProfiles[attempt],
-        });
-
-        if (response.status === 200 && response.data !== undefined && response.data !== null) {
-          upstreamHostCooldownUntil.delete(hostKey);
-          proxyGenericCache.set(canonicalKey, {
-            data: response.data,
-            expiry: Date.now() + cacheTtlMs,
-          });
-          return { data: response.data, fromCache: false };
-        }
-      } catch (err: any) {
-        lastError = err;
-        const status = err?.response?.status;
-        const isTransient =
-          status === 503 ||
-          status === 429 ||
-          status === 502 ||
-          status === 504 ||
-          err?.code === 'ECONNRESET' ||
-          err?.code === 'ETIMEDOUT';
-
-        if (!isTransient || attempt === attemptProfiles.length - 1) {
-          if (status === 503 || status === 429) {
-            upstreamHostCooldownUntil.set(hostKey, Date.now() + HOST_503_COOLDOWN_MS);
-          }
-          break;
-        }
-        await sleep(500 * (attempt + 1));
-      }
-    }
-
-    if (cached) {
-      return { data: cached.data, fromCache: true };
-    }
-
-    throw lastError || new Error('Upstream IPTV request failed');
-  })();
-
-  inFlightUpstreamRequests.set(canonicalKey, requestPromise);
-  try {
-    return await requestPromise;
-  } finally {
-    inFlightUpstreamRequests.delete(canonicalKey);
-  }
-};
 
 async function startServer() {
   const app = express();
@@ -176,8 +36,83 @@ async function startServer() {
   app.use(express.json());
 
   // -------------------------------------------------------------
+  // HUGGING FACE DISK-CACHED CATALOG & PAGINATION ENDPOINTS
+  // Serves lightweight slices (~30KB) directly from server disk/RAM snapshot
+  // -------------------------------------------------------------
+  app.get("/api/catalog", async (req, res) => {
+    const { url, type = 'movies', category_id = '0', offset = '0', limit = '60', q = '' } = req.query;
+    if (!url || typeof url !== 'string') return res.status(400).json({ error: "URL is required" });
+
+    let targetUrl = url;
+    try { targetUrl = decodeURIComponent(url); } catch (_) {}
+
+    const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
+    const clientIp = rawIp.split(',')[0].trim();
+
+    try {
+      const result = await queryCatalogPage(targetUrl, {
+        type: String(type),
+        categoryId: String(category_id || '0'),
+        offset: parseInt(String(offset), 10) || 0,
+        limit: parseInt(String(limit), 10) || 60,
+        q: String(q || ''),
+        clientIp,
+      });
+
+      res.setHeader('X-Catalog-Store', result.fromDiskCache ? 'HIT' : 'MISS');
+      return res.json(result);
+    } catch (err: any) {
+      console.warn('[Catalog] /api/catalog warning:', err?.message || err);
+      return res.json({ items: [], total: 0, offset: 0, limit: 60, hasMore: false, syncedAt: 0, fromDiskCache: false });
+    }
+  });
+
+  app.get("/api/catalog/status", async (req, res) => {
+    const { url } = req.query;
+    let targetUrl = typeof url === 'string' ? url : undefined;
+    if (targetUrl) {
+      try { targetUrl = decodeURIComponent(targetUrl); } catch (_) {}
+    }
+    const status = await getCatalogStatusSummary(targetUrl);
+    return res.json(status);
+  });
+
+  app.post("/api/catalog/sync", async (req, res) => {
+    const rawUrl = req.body?.url || req.query?.url;
+    if (!rawUrl || typeof rawUrl !== 'string') {
+      return res.status(400).json({ error: "URL is required" });
+    }
+    let targetUrl = rawUrl;
+    try { targetUrl = decodeURIComponent(rawUrl); } catch (_) {}
+
+    const profile = parseXtreamProfileFromUrl(targetUrl);
+    if (!profile) {
+      return res.status(400).json({ error: "Invalid IPTV player_api URL" });
+    }
+
+    const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
+    const clientIp = rawIp.split(',')[0].trim();
+
+    try {
+      const entry = await syncCatalog(profile, { force: true, clientIp });
+      return res.json({
+        success: !!entry,
+        totalMovies: entry?.meta.totalMovies || 0,
+        totalSeries: entry?.meta.totalSeries || 0,
+        totalLive: entry?.meta.totalLive || 0,
+        syncedAt: entry?.meta.lastSuccessAt || Date.now(),
+      });
+    } catch (err: any) {
+      return res.status(200).json({
+        success: false,
+        error: err?.message || 'Sync failed cleanly; preserved cached data',
+      });
+    }
+  });
+
+  // -------------------------------------------------------------
   // HIGH-PERFORMANCE SMART PROXY ENDPOINT
-  // Proxies requests from client browser directly to upstream IPTV server
+  // Serves categories/streams from Hugging Face disk catalog first when available
   // -------------------------------------------------------------
   app.get("/api/proxy", async (req, res) => {
     const { url, ...params } = req.query;
@@ -190,12 +125,53 @@ async function startServer() {
       fullUrl = decodeURIComponent(url);
     } catch (_) {}
 
-    const isListEndpoint = /action=(get_vod_streams|get_series|get_live_streams|get_vod_categories|get_series_categories|get_live_categories)/i.test(
-      buildCanonicalUpstreamKey(fullUrl, params)
-    );
-    const isInfoEndpoint = /action=(get_vod_info|get_series_info)/i.test(
-      buildCanonicalUpstreamKey(fullUrl, params)
-    );
+    const canonical = buildCanonicalUpstreamKey(fullUrl, params);
+    const isListEndpoint = /action=(get_vod_streams|get_series|get_live_streams|get_vod_categories|get_series_categories|get_live_categories)/i.test(canonical);
+    const isInfoEndpoint = /action=(get_vod_info|get_series_info)/i.test(canonical);
+
+    // Check server-side disk/RAM catalog store first for list & category endpoints
+    if (isListEndpoint) {
+      try {
+        let parsedFull: URL | null = null;
+        try {
+          parsedFull = new URL(fullUrl.startsWith('http') ? fullUrl : `https://${fullUrl}`);
+        } catch {}
+
+        const action = String(params.action || parsedFull?.searchParams.get('action') || '').toLowerCase();
+        const catId = String(params.category_id || parsedFull?.searchParams.get('category_id') || '0');
+
+        const isStreamAction = action === 'get_vod_streams' || action === 'get_series' || action === 'get_live_streams';
+        const entry = await ensureCatalogAvailable(canonical, { clientIp, waitForInitial: isStreamAction });
+        if (entry) {
+          if (action === 'get_vod_categories' && entry.categories.vodCategories.length > 0) {
+            res.setHeader('X-Catalog-Store', 'HIT');
+            return res.json(entry.categories.vodCategories);
+          }
+          if (action === 'get_series_categories' && entry.categories.seriesCategories.length > 0) {
+            res.setHeader('X-Catalog-Store', 'HIT');
+            return res.json(entry.categories.seriesCategories);
+          }
+          if (action === 'get_live_categories' && entry.categories.liveCategories.length > 0) {
+            res.setHeader('X-Catalog-Store', 'HIT');
+            return res.json(entry.categories.liveCategories);
+          }
+          if (action === 'get_vod_streams' && entry.vodSorted.length > 0) {
+            res.setHeader('X-Catalog-Store', 'HIT');
+            return res.json(entry.vodByCategory.get(catId) || (catId === '0' ? entry.vodSorted : []));
+          }
+          if (action === 'get_series' && entry.seriesSorted.length > 0) {
+            res.setHeader('X-Catalog-Store', 'HIT');
+            return res.json(entry.seriesByCategory.get(catId) || (catId === '0' ? entry.seriesSorted : []));
+          }
+          if (action === 'get_live_streams' && entry.liveAll.length > 0) {
+            res.setHeader('X-Catalog-Store', 'HIT');
+            return res.json(entry.liveByCategory.get(catId) || (catId === '0' ? entry.liveAll : []));
+          }
+        }
+      } catch {
+        // Fall through to resilient upstream fetch
+      }
+    }
 
     try {
       const result = await fetchUpstreamWithResilience(fullUrl, {
@@ -232,7 +208,7 @@ async function startServer() {
 
   // -------------------------------------------------------------
   // RECENTLY ADDED API (Top 100 with Posters & Metadata for instant homepage rendering)
-  // Shares deduplicated raw upstream cache with /api/library-sync & /api/proxy
+  // Served instantaneously from Hugging Face disk/RAM catalog store
   // -------------------------------------------------------------
   app.get("/api/recently-added", async (req, res) => {
     const { url, type = 'movies', limit: limitParam } = req.query;
@@ -243,6 +219,20 @@ async function startServer() {
 
     let targetUrl = url;
     try { targetUrl = decodeURIComponent(url); } catch (_) {}
+
+    const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
+    const clientIp = rawIp.split(',')[0].trim();
+
+    try {
+      const entry = await ensureCatalogAvailable(targetUrl, { clientIp, waitForInitial: true });
+      if (entry) {
+        const list = type === 'series' ? entry.seriesSorted : entry.vodSorted;
+        if (list.length > 0) {
+          res.setHeader('X-Catalog-Store', 'HIT');
+          return res.json(list.slice(0, limit));
+        }
+      }
+    } catch {}
 
     let parsed: URL;
     try {
@@ -257,9 +247,6 @@ async function startServer() {
     if (cached && cached.expiry > Date.now()) {
       return res.json(cached.data);
     }
-
-    const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
-    const clientIp = rawIp.split(',')[0].trim();
 
     try {
       const upstream = await fetchUpstreamWithResilience(parsed.toString(), {
@@ -291,7 +278,7 @@ async function startServer() {
 
   // -------------------------------------------------------------
   // FULL LIBRARY SYNC API (For Search & Real Counts)
-  // Reuses the shared deduplicated upstream cache (sequential fallback so IPTV panels never 503)
+  // Served directly from pre-built library_index.json in Hugging Face disk cache
   // -------------------------------------------------------------
   app.get("/api/library-sync", async (req, res) => {
     const { url } = req.query;
@@ -299,6 +286,17 @@ async function startServer() {
 
     let targetUrl = url;
     try { targetUrl = decodeURIComponent(url); } catch (_) {}
+
+    const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
+    const clientIp = rawIp.split(',')[0].trim();
+
+    try {
+      const entry = await ensureCatalogAvailable(targetUrl, { clientIp, waitForInitial: true });
+      if (entry && (entry.libraryIndex.totalMovies > 0 || entry.libraryIndex.totalSeries > 0)) {
+        res.setHeader('X-Catalog-Store', 'HIT');
+        return res.json(entry.libraryIndex);
+      }
+    } catch {}
 
     let parsed: URL;
     try {
@@ -313,9 +311,6 @@ async function startServer() {
       return res.json(cached.data);
     }
 
-    const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
-    const clientIp = rawIp.split(',')[0].trim();
-
     try {
       const strippedMovies: Array<{ stream_id: string | number; name: string; category_id: string | number; added: number; stream_type: 'movie' }> = [];
       const strippedSeries: Array<{ stream_id: string | number; name: string; category_id: string | number; added: number; stream_type: 'series' }> = [];
@@ -326,7 +321,6 @@ async function startServer() {
       const seriesUrl = new URL(parsed.toString());
       seriesUrl.searchParams.set('action', 'get_series');
 
-      // Sequential fetch (reuses in-flight/cached results from /api/recently-added without blasting parallel bursts)
       let vodList: any[] = [];
       try {
         const vodRes = await fetchUpstreamWithResilience(vodUrl.toString(), {
@@ -391,7 +385,6 @@ async function startServer() {
         syncedAt: Date.now()
       };
 
-      // Only cache for 30 minutes when real data was received (never lock in an empty 503 failure!)
       if (strippedMovies.length > 0 || strippedSeries.length > 0) {
         proxyGenericCache.set(cacheKey, { data: payload, expiry: Date.now() + 30 * 60 * 1000 });
       } else if (cached) {
@@ -497,8 +490,7 @@ async function startServer() {
 
   // -------------------------------------------------------------
   // LIGHTWEIGHT SEARCH INDEX API (Backward compatible)
-  // Stripped-down JSON array: ONLY {stream_id, name, stream_type, category_id}
-  // NO posters, NO descriptions, NO stream URLs -> shrinks 150MB down to ~1MB
+  // Uses disk-backed catalog snapshot when available
   // -------------------------------------------------------------
   app.get("/api/search-index", async (req, res) => {
     const { url, type = 'all' } = req.query;
@@ -506,6 +498,41 @@ async function startServer() {
 
     let targetUrl = url;
     try { targetUrl = decodeURIComponent(url); } catch (_) {}
+
+    const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
+    const clientIp = rawIp.split(',')[0].trim();
+
+    try {
+      const entry = await ensureCatalogAvailable(targetUrl, { clientIp, waitForInitial: true });
+      if (entry) {
+        const fetchVod = type === 'all' || type === 'movies';
+        const fetchSeries = type === 'all' || type === 'series';
+        const fetchLive = type === 'all' || type === 'live';
+
+        const out: Array<{ stream_id: string | number; name: string; stream_type: 'movie' | 'series' | 'live'; category_id: string | number }> = [];
+        if (fetchVod) {
+          for (const m of entry.libraryIndex.movies) {
+            out.push({ stream_id: m.stream_id, name: m.name, stream_type: 'movie', category_id: m.category_id });
+          }
+        }
+        if (fetchSeries) {
+          for (const s of entry.libraryIndex.series) {
+            out.push({ stream_id: s.stream_id, name: s.name, stream_type: 'series', category_id: s.category_id });
+          }
+        }
+        if (fetchLive) {
+          for (const l of entry.liveAll) {
+            const sId = l.stream_id || l.num;
+            if (sId && l.name) {
+              out.push({ stream_id: sId, name: String(l.name).trim(), stream_type: 'live', category_id: l.category_id || '0' });
+            }
+          }
+        }
+        res.setHeader('X-Catalog-Store', 'HIT');
+        return res.json(out);
+      }
+    } catch {}
+
     const parsed = new URL(targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`);
     const cacheKey = `search_index_${type}_${parsed.origin}${parsed.searchParams.get('username')}`;
     const cached = proxyGenericCache.get(cacheKey);
@@ -1411,6 +1438,10 @@ async function startServer() {
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    // Initialize Hugging Face disk cache & 24/7 background auto-sync worker
+    initCatalogStoreOnStartup().catch((err) => {
+      console.warn('[CatalogStore] Startup warmup notice:', err?.message || err);
+    });
   });
 }
 
