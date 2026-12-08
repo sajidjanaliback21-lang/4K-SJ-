@@ -792,8 +792,8 @@ export default function App() {
       try {
         const parsed = JSON.parse(saved);
         if (parsed) {
-          if (parsed.host?.includes('lb-skip.vercel.app') || parsed.host?.includes('60fpssj-60fps10.hf.space') || !parsed.host) {
-            parsed.host = 'https://4ksjpun-lbff.hf.space';
+          if (parsed.host?.includes('lb-skip.vercel.app') || parsed.host?.includes('60fpssj-60fps10.hf.space') || parsed.host?.includes('4ksjpun-lbff.hf.space') || !parsed.host) {
+            parsed.host = 'https://4kott.online';
           }
           if (parsed.host && parsed.host.includes(':8443')) {
             parsed.host = parsed.host.replace(/:8443(?=[\/?#]|$)/g, '');
@@ -1350,7 +1350,7 @@ export default function App() {
         }
       }
     }
-    const fallback = activeReseller?.server_url || appSettings.default_server_url || "https://60fpssj-60fps10.hf.space";
+    const fallback = activeReseller?.server_url || appSettings.default_server_url || "https://4kott.online";
     return fallback.replace(/\/$/, '').replace(/:8443(?=[\/?#]|$)/g, '');
   };
 
@@ -1407,8 +1407,9 @@ export default function App() {
       if (targetHost) {
         // Replace standard IPTV play hosts with the custom download host
         adjustedUrl = adjustedUrl
-          .replace(/https:\/\/60fpssj-60fps10\.hf\.space/g, targetHost)
-          .replace(/http:\/\/60fpssj-60fps10\.hf\.space/g, targetHost);
+          .replace(/https?:\/\/60fpssj-60fps10\.hf\.space/g, targetHost)
+          .replace(/https?:\/\/4ksjpun-lbff\.hf\.space/g, targetHost)
+          .replace(/https?:\/\/4kott\.online/g, targetHost);
           
         if (appSettings.default_server_url) {
           const cleanedCustomDefault = appSettings.default_server_url.replace(/\/$/, '');
@@ -1431,8 +1432,9 @@ export default function App() {
     if (activeReseller?.server_url) {
       const resellerHost = activeReseller.server_url.replace(/\/$/, ''); // strip trailing slash
       adjustedUrl = adjustedUrl
-        .replace(/https:\/\/60fpssj-60fps10\.hf\.space/g, resellerHost)
-        .replace(/http:\/\/60fpssj-60fps10\.hf\.space/g, resellerHost);
+        .replace(/https?:\/\/60fpssj-60fps10\.hf\.space/g, resellerHost)
+        .replace(/https?:\/\/4ksjpun-lbff\.hf\.space/g, resellerHost)
+        .replace(/https?:\/\/4kott\.online/g, resellerHost);
         
       if (appSettings.default_server_url) {
         const cleanedCustomDefault = appSettings.default_server_url.replace(/\/$/, '');
@@ -1447,8 +1449,9 @@ export default function App() {
     if (appSettings.default_server_url) {
       const customDefault = appSettings.default_server_url.replace(/\/$/, '');
       adjustedUrl = adjustedUrl
-        .replace(/https:\/\/60fpssj-60fps10\.hf\.space/g, customDefault)
-        .replace(/http:\/\/60fpssj-60fps10\.hf\.space/g, customDefault);
+        .replace(/https?:\/\/60fpssj-60fps10\.hf\.space/g, customDefault)
+        .replace(/https?:\/\/4ksjpun-lbff\.hf\.space/g, customDefault)
+        .replace(/https?:\/\/4kott\.online/g, customDefault);
     }
     
     return adjustedUrl;
@@ -1990,7 +1993,7 @@ export default function App() {
       ? activeReseller.server_url.trim()
       : (appSettings.default_server_url && appSettings.default_server_url.trim() !== '' && appSettings.default_server_url !== 'N/A'
           ? appSettings.default_server_url.trim()
-          : 'https://4ksjpun-lbff.hf.space');
+          : 'https://4kott.online');
 
     let cleanLiveServer = liveServer;
     if (!cleanLiveServer.startsWith('http://') && !cleanLiveServer.startsWith('https://')) {

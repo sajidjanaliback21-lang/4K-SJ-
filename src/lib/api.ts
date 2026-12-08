@@ -2,31 +2,34 @@ import axios from 'axios';
 import { XtreamCredentials, Category, Stream, Series, LoginResponse, LiveStream } from '../types';
 
 export const DEFAULT_CREDENTIALS: XtreamCredentials = {
-  host: 'https://4ksjpun-lbff.hf.space',
+  host: 'https://4kott.online',
   username: 'webplayer44',
   password: '62246624',
 };
+
+const SELF_APP_HOSTS = ['lb-skip.vercel.app', '4ksjpun-lbff.hf.space', '60fpssj-60fps10.hf.space'];
+const isSelfAppHost = (u: string): boolean => SELF_APP_HOSTS.some((h) => u.toLowerCase().includes(h));
 
 const sanitizeHost = (host: string): string => {
   // 1. If an active live server URL is set globally (via real-time Firestore sync for active reseller or global settings), ALWAYS prioritize it!
   if (typeof window !== 'undefined') {
     if ((window as any).activeServerUrl) {
       const live = ((window as any).activeServerUrl || '').trim();
-      if (live && live !== 'N/A') {
+      if (live && live !== 'N/A' && !isSelfAppHost(live)) {
         const clean = live.startsWith('http') ? live : `https://${live}`;
         return clean.replace(/\/$/, '').replace(/:8443(?=[\/?#]|$)/g, '');
       }
     }
     if ((window as any).activeResellerServerUrl) {
       const resellerHost = ((window as any).activeResellerServerUrl || '').trim();
-      if (resellerHost && resellerHost !== 'N/A') {
+      if (resellerHost && resellerHost !== 'N/A' && !isSelfAppHost(resellerHost)) {
         const clean = resellerHost.startsWith('http') ? resellerHost : `https://${resellerHost}`;
         return clean.replace(/\/$/, '').replace(/:8443(?=[\/?#]|$)/g, '');
       }
     }
     if ((window as any).appSettingsDefaultServerUrl) {
       const defaultHost = ((window as any).appSettingsDefaultServerUrl || '').trim();
-      if (defaultHost && defaultHost !== 'N/A') {
+      if (defaultHost && defaultHost !== 'N/A' && !isSelfAppHost(defaultHost)) {
         const clean = defaultHost.startsWith('http') ? defaultHost : `https://${defaultHost}`;
         return clean.replace(/\/$/, '').replace(/:8443(?=[\/?#]|$)/g, '');
       }
@@ -35,8 +38,8 @@ const sanitizeHost = (host: string): string => {
 
   // 2. Otherwise sanitize the passed host
   let cleanHost = host || '';
-  if (!cleanHost || cleanHost.includes('lb-skip.vercel.app')) {
-    return 'https://4ksjpun-lbff.hf.space';
+  if (!cleanHost || isSelfAppHost(cleanHost)) {
+    return 'https://4kott.online';
   }
   if (!cleanHost.startsWith('http://') && !cleanHost.startsWith('https://')) {
     cleanHost = `https://${cleanHost}`;

@@ -14,10 +14,21 @@ const DEFAULT_SYNC_INTERVAL_MIN = Math.max(5, parseInt(process.env.CATALOG_SYNC_
 const SYNC_INTERVAL_MS = DEFAULT_SYNC_INTERVAL_MIN * 60 * 1000;
 const MAX_IN_MEMORY_CATALOGS = 3;
 
+const SELF_APP_HOSTS = ['4ksjpun-lbff.hf.space', '60fpssj-60fps10.hf.space', 'lb-skip.vercel.app'];
+export const isSelfAppHost = (urlStr: string): boolean =>
+  SELF_APP_HOSTS.some((h) => String(urlStr || '').toLowerCase().includes(h));
+
+const rawEnvHost = (process.env.IPTV_HOST || '').trim();
+export const MASTER_CATALOG_HOST = (rawEnvHost && !isSelfAppHost(rawEnvHost) ? rawEnvHost : 'https://4kott.online')
+  .replace(/\/$/, '')
+  .replace(/:8443(?=[\/?#]|$)/g, '');
+export const MASTER_CATALOG_USER = (process.env.IPTV_USER || 'webplayer44').trim();
+export const MASTER_CATALOG_PASS = (process.env.IPTV_PASS || '62246624').trim();
+
 export interface XtreamProfile {
   catalogId: string;
   origin: string;
-  baseUrl: string; // e.g. https://4ksjpun-lbff.hf.space/player_api.php
+  baseUrl: string; // e.g. https://4kott.online/player_api.php
   username: string;
   password: string;
   lastUsedAt: number;
@@ -308,6 +319,26 @@ export function parseXtreamProfileFromUrl(rawUrl: string): XtreamProfile | null 
   } catch {
     return null;
   }
+}
+
+let cachedMasterProfile: XtreamProfile | null = null;
+export function getMasterCatalogProfile(): XtreamProfile {
+  if (cachedMasterProfile) {
+    cachedMasterProfile.lastUsedAt = Date.now();
+    return cachedMasterProfile;
+  }
+  const cleanHost = MASTER_CATALOG_HOST.startsWith('http') ? MASTER_CATALOG_HOST : `https://${MASTER_CATALOG_HOST}`;
+  const url = `${cleanHost}/player_api.php?username=${encodeURIComponent(MASTER_CATALOG_USER)}&password=${encodeURIComponent(MASTER_CATALOG_PASS)}`;
+  const parsed = parseXtreamProfileFromUrl(url);
+  cachedMasterProfile = parsed || {
+    catalogId: 'master_4kott_webplayer44',
+    origin: cleanHost,
+    baseUrl: `${cleanHost}/player_api.php`,
+    username: MASTER_CATALOG_USER,
+    password: MASTER_CATALOG_PASS,
+    lastUsedAt: Date.now(),
+  };
+  return cachedMasterProfile;
 }
 
 function buildCategoryMap(items: any[]): Map<string, any[]> {
@@ -689,13 +720,12 @@ export async function syncCatalog(
 }
 
 export async function ensureCatalogAvailable(
-  rawUrl: string,
+  _rawUrl?: string,
   options: { clientIp?: string; waitForInitial?: boolean; requiredSection?: 'movies' | 'series' | 'live' | 'all' } = {}
 ): Promise<CatalogMemoryEntry | null> {
   const { clientIp = '', waitForInitial = true, requiredSection = 'all' } = options;
-  const profile = parseXtreamProfileFromUrl(rawUrl);
-  if (!profile) return null;
-
+  // Always serve ALL resellers & users from the SINGLE shared Master Playlist on Hugging Face
+  const profile = getMasterCatalogProfile();
   registeredProfiles.set(profile.catalogId, { ...profile, lastUsedAt: Date.now() });
 
   const hasRequiredData = (entry: CatalogMemoryEntry | null): boolean => {
@@ -725,7 +755,7 @@ export async function ensureCatalogAvailable(
 }
 
 export async function queryCatalogPage(
-  rawUrl: string,
+  _rawUrl: string | undefined,
   params: {
     type?: string;
     categoryId?: string;
@@ -749,7 +779,7 @@ export async function queryCatalogPage(
   const limit = Math.min(Math.max(1, Number(params.limit) || 60), 200);
   const q = String(params.q || '').trim().toLowerCase();
 
-  const entry = await ensureCatalogAvailable(rawUrl, { clientIp: params.clientIp, waitForInitial: true, requiredSection: type });
+  const entry = await ensureCatalogAvailable(undefined, { clientIp: params.clientIp, waitForInitial: true, requiredSection: type });
   if (!entry) {
     return { items: [], total: 0, offset, limit, hasMore: false, syncedAt: 0, fromDiskCache: false };
   }
@@ -789,96 +819,64 @@ export async function queryCatalogPage(
   };
 }
 
-export async function getCatalogStatusSummary(rawUrl?: string) {
+export async function getCatalogStatusSummary(_rawUrl?: string) {
   const cacheDir = await getCatalogCacheDir();
-  if (rawUrl) {
-    const profile = parseXtreamProfileFromUrl(rawUrl);
-    if (profile) {
-      const mem = await loadCatalogFromDisk(profile.catalogId);
-      return {
-        cacheDir,
-        syncIntervalMinutes: DEFAULT_SYNC_INTERVAL_MIN,
-        syncing: activeSyncPromises.has(profile.catalogId),
-        catalogId: profile.catalogId,
-        origin: profile.origin,
-        ready: !!mem,
-        totalMovies: mem?.meta.totalMovies || 0,
-        totalSeries: mem?.meta.totalSeries || 0,
-        totalLive: mem?.meta.totalLive || 0,
-        lastSyncAt: mem?.meta.lastSuccessAt || mem?.meta.lastSyncAt || 0,
-        lastError: mem?.meta.lastError || null,
-      };
-    }
-  }
-
-  const profiles = Array.from(memoryCatalogs.values()).map((c) => ({
-    catalogId: c.catalogId,
-    origin: c.meta.origin,
-    totalMovies: c.meta.totalMovies,
-    totalSeries: c.meta.totalSeries,
-    totalLive: c.meta.totalLive,
-    lastSyncAt: c.meta.lastSuccessAt || c.meta.lastSyncAt,
-    syncing: activeSyncPromises.has(c.catalogId),
-  }));
-
+  const profile = getMasterCatalogProfile();
+  const mem = await loadCatalogFromDisk(profile.catalogId);
   return {
     cacheDir,
     syncIntervalMinutes: DEFAULT_SYNC_INTERVAL_MIN,
+    syncing: activeSyncPromises.has(profile.catalogId),
     activeSyncs: activeSyncPromises.size,
-    loadedCatalogs: profiles,
+    catalogId: profile.catalogId,
+    origin: profile.origin,
+    username: profile.username,
+    ready: !!mem,
+    totalMovies: mem?.meta.totalMovies || 0,
+    totalSeries: mem?.meta.totalSeries || 0,
+    totalLive: mem?.meta.totalLive || 0,
+    lastSyncAt: mem?.meta.lastSuccessAt || mem?.meta.lastSyncAt || 0,
+    lastError: mem?.meta.lastError || null,
   };
 }
 
 export async function initCatalogStoreOnStartup(): Promise<void> {
   const rootDir = await getCatalogCacheDir();
+  const masterProfile = getMasterCatalogProfile();
 
-  // 1. Hydrate any existing cached catalogs already stored on disk (e.g. HF Persistent /data)
+  // 1. Clean up stale .hf.space folders & hydrate ONLY the single Master Catalog from disk
   try {
     const entries = await fs.readdir(rootDir, { withFileTypes: true });
     for (const dirEnt of entries) {
       if (!dirEnt.isDirectory()) continue;
-      await loadCatalogFromDisk(dirEnt.name);
+      if (isSelfAppHost(dirEnt.name)) {
+        fs.rm(path.join(rootDir, dirEnt.name), { recursive: true, force: true }).catch(() => {});
+      }
     }
+    await loadCatalogFromDisk(masterProfile.catalogId);
   } catch (err: any) {
     console.warn('[CatalogStore] Boot scan warning:', err?.message || err);
   }
 
-  // 2. Register default IPTV playlist & warm immediately in background
-  const defaultHost = (process.env.IPTV_HOST || 'https://4ksjpun-lbff.hf.space').trim();
-  const defaultUser = (process.env.IPTV_USER || 'webplayer44').trim();
-  const defaultPass = (process.env.IPTV_PASS || '62246624').trim();
+  // 2. Register ONLY the Master Playlist (https://4kott.online) & warm immediately in background
+  registeredProfiles.clear();
+  registeredProfiles.set(masterProfile.catalogId, masterProfile);
+  console.log(`[CatalogStore] Master playlist configured: ${masterProfile.origin} (user: ${masterProfile.username})`);
+  ensureCatalogAvailable(undefined, { waitForInitial: false }).catch(() => {});
 
-  if (defaultHost && defaultUser && defaultPass) {
-    const cleanHost = defaultHost.startsWith('http') ? defaultHost : `https://${defaultHost}`;
-    const defaultUrl = `${cleanHost.replace(/\/$/, '')}/player_api.php?username=${encodeURIComponent(defaultUser)}&password=${encodeURIComponent(defaultPass)}`;
-    const defaultProfile = parseXtreamProfileFromUrl(defaultUrl);
-    if (defaultProfile) {
-      registeredProfiles.set(defaultProfile.catalogId, defaultProfile);
-      // Warm quietly on startup so the first visitor gets instant data
-      ensureCatalogAvailable(defaultUrl, { waitForInitial: false }).catch(() => {});
-    }
-  }
-
-  // 3. Start periodic background sync loop (only server fetches new content!)
+  // 3. Start periodic background sync loop (only server fetches new content from Master IPTV host!)
   if (!backgroundSyncTimer) {
     backgroundSyncTimer = setInterval(async () => {
-      const profiles = Array.from(registeredProfiles.values())
-        .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
-        .slice(0, 5);
-
-      for (const profile of profiles) {
-        try {
-          await syncCatalog(profile);
-        } catch {
-          // Keep going on next profile
-        }
-        await sleep(2000);
+      try {
+        await syncCatalog(getMasterCatalogProfile());
+      } catch {
+        // Keep prior disk snapshot intact on transient errors
       }
     }, SYNC_INTERVAL_MS);
 
     if (typeof backgroundSyncTimer.unref === 'function') {
       backgroundSyncTimer.unref();
     }
-    console.log(`[CatalogStore] 24/7 Background auto-sync worker active (every ${DEFAULT_SYNC_INTERVAL_MIN} mins).`);
+    console.log(`[CatalogStore] 24/7 Background auto-sync worker active for ${masterProfile.origin} (every ${DEFAULT_SYNC_INTERVAL_MIN} mins).`);
   }
 }

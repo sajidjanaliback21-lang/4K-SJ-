@@ -8,7 +8,8 @@ import {
   proxyGenericCache,
   buildCanonicalUpstreamKey,
   fetchUpstreamWithResilience,
-  parseXtreamProfileFromUrl,
+  getMasterCatalogProfile,
+  isSelfAppHost,
   ensureCatalogAvailable,
   syncCatalog,
   queryCatalogPage,
@@ -36,15 +37,14 @@ async function startServer() {
   app.use(express.json());
 
   // -------------------------------------------------------------
-  // HUGGING FACE DISK-CACHED CATALOG & PAGINATION ENDPOINTS
-  // Serves lightweight slices (~30KB) directly from server disk/RAM snapshot
+  // HUGGING FACE DISK-CACHED MASTER CATALOG & PAGINATION ENDPOINTS
+  // Serves lightweight slices (~30KB) directly from the ONE shared Master Playlist on disk
   // -------------------------------------------------------------
   app.get("/api/catalog", async (req, res) => {
-    const { url, type = 'movies', category_id = '0', offset = '0', limit = '60', q = '' } = req.query;
-    if (!url || typeof url !== 'string') return res.status(400).json({ error: "URL is required" });
+    const { url = '', type = 'movies', category_id = '0', offset = '0', limit = '60', q = '' } = req.query;
 
-    let targetUrl = url;
-    try { targetUrl = decodeURIComponent(url); } catch (_) {}
+    let targetUrl = typeof url === 'string' ? url : '';
+    try { if (targetUrl) targetUrl = decodeURIComponent(targetUrl); } catch (_) {}
 
     const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
     const clientIp = rawIp.split(',')[0].trim();
@@ -78,25 +78,17 @@ async function startServer() {
   });
 
   app.post("/api/catalog/sync", async (req, res) => {
-    const rawUrl = req.body?.url || req.query?.url;
-    if (!rawUrl || typeof rawUrl !== 'string') {
-      return res.status(400).json({ error: "URL is required" });
-    }
-    let targetUrl = rawUrl;
-    try { targetUrl = decodeURIComponent(rawUrl); } catch (_) {}
-
-    const profile = parseXtreamProfileFromUrl(targetUrl);
-    if (!profile) {
-      return res.status(400).json({ error: "Invalid IPTV player_api URL" });
-    }
+    // Always sync the single canonical Master Playlist (https://4kott.online) shared across all resellers
+    const masterProfile = getMasterCatalogProfile();
 
     const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
     const clientIp = rawIp.split(',')[0].trim();
 
     try {
-      const entry = await syncCatalog(profile, { force: true, clientIp });
+      const entry = await syncCatalog(masterProfile, { force: true, clientIp });
       return res.json({
         success: !!entry,
+        origin: masterProfile.origin,
         totalMovies: entry?.meta.totalMovies || 0,
         totalSeries: entry?.meta.totalSeries || 0,
         totalLive: entry?.meta.totalLive || 0,
@@ -120,28 +112,40 @@ async function startServer() {
 
     const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
     const clientIp = rawIp.split(',')[0].trim();
+    const master = getMasterCatalogProfile();
+
     let fullUrl = url;
     try {
       fullUrl = decodeURIComponent(url);
     } catch (_) {}
 
+    // Safeguard: never allow proxy to call the Hugging Face / app self-domain recursively
+    if (isSelfAppHost(fullUrl)) {
+      try {
+        const u = new URL(fullUrl.startsWith('http') ? fullUrl : `https://${fullUrl}`);
+        fullUrl = `${master.origin}${u.pathname}${u.search}`;
+      } catch {
+        fullUrl = master.baseUrl;
+      }
+    }
+
     const canonical = buildCanonicalUpstreamKey(fullUrl, params);
     const isListEndpoint = /action=(get_vod_streams|get_series|get_live_streams|get_vod_categories|get_series_categories|get_live_categories)/i.test(canonical);
     const isInfoEndpoint = /action=(get_vod_info|get_series_info)/i.test(canonical);
 
-    // Check server-side disk/RAM catalog store first for list & category endpoints
+    // ALWAYS serve shared playlist & categories from the SINGLE Master Catalog on Hugging Face disk
     if (isListEndpoint) {
+      let parsedFull: URL | null = null;
       try {
-        let parsedFull: URL | null = null;
-        try {
-          parsedFull = new URL(fullUrl.startsWith('http') ? fullUrl : `https://${fullUrl}`);
-        } catch {}
+        parsedFull = new URL(fullUrl.startsWith('http') ? fullUrl : `https://${fullUrl}`);
+      } catch {}
 
-        const action = String(params.action || parsedFull?.searchParams.get('action') || '').toLowerCase();
-        const catId = String(params.category_id || parsedFull?.searchParams.get('category_id') || '0');
+      const action = String(params.action || parsedFull?.searchParams.get('action') || '').toLowerCase();
+      const catId = String(params.category_id || parsedFull?.searchParams.get('category_id') || '0');
+      const isStreamAction = action === 'get_vod_streams' || action === 'get_series' || action === 'get_live_streams';
 
-        const isStreamAction = action === 'get_vod_streams' || action === 'get_series' || action === 'get_live_streams';
-        const entry = await ensureCatalogAvailable(canonical, { clientIp, waitForInitial: isStreamAction });
+      try {
+        const entry = await ensureCatalogAvailable(undefined, { clientIp, waitForInitial: isStreamAction });
         if (entry) {
           if (action === 'get_vod_categories' && entry.categories.vodCategories.length > 0) {
             res.setHeader('X-Catalog-Store', 'HIT');
@@ -169,33 +173,66 @@ async function startServer() {
           }
         }
       } catch {
-        // Fall through to resilient upstream fetch
+        // Fall through to single Master upstream fallback
       }
+
+      // If catalog hasn't finished initial download yet, fetch the list from Master IPTV host (NOT per-reseller)
+      try {
+        const masterListUrl = new URL(master.baseUrl);
+        masterListUrl.searchParams.set('username', master.username);
+        masterListUrl.searchParams.set('password', master.password);
+        if (action) masterListUrl.searchParams.set('action', action);
+        if (catId && catId !== '0') masterListUrl.searchParams.set('category_id', catId);
+
+        const masterRes = await fetchUpstreamWithResilience(masterListUrl.toString(), {
+          timeout: 35000,
+          clientIp,
+          cacheTtlMs: CACHE_TTL,
+          allowListCooldown: true,
+        });
+        if (!masterRes.failed && masterRes.data) {
+          return res.json(masterRes.data);
+        }
+      } catch {}
+      res.setHeader('X-Upstream-Fallback', 'EMPTY_LIST');
+      return res.json([]);
     }
 
+    // Login & info endpoints use the user's/reseller's actual server URL
     try {
       const result = await fetchUpstreamWithResilience(fullUrl, {
         params,
         timeout: 35000,
         clientIp,
         cacheTtlMs: CACHE_TTL,
-        allowListCooldown: isListEndpoint,
+        allowListCooldown: false,
       });
 
       if (result.failed) {
-        res.setHeader('X-Cache-Lookup', 'COOLDOWN');
-        return res.json(isListEndpoint ? [] : {});
+        return res.json({});
       }
 
       res.setHeader('X-Cache-Lookup', result.fromCache ? 'HIT' : 'MISS');
       return res.json(result.data);
     } catch (error: any) {
-      if (isListEndpoint) {
-        res.setHeader('X-Upstream-Fallback', 'EMPTY_LIST');
-        return res.json([]);
-      }
-
+      // If info endpoint fails on reseller host, fallback cleanly to Master IPTV host for movie/series metadata
       if (isInfoEndpoint) {
+        try {
+          const orig = new URL(fullUrl.startsWith('http') ? fullUrl : `https://${fullUrl}`);
+          const masterInfoUrl = new URL(master.baseUrl);
+          masterInfoUrl.search = orig.search;
+          masterInfoUrl.searchParams.set('username', master.username);
+          masterInfoUrl.searchParams.set('password', master.password);
+          const fallbackInfo = await fetchUpstreamWithResilience(masterInfoUrl.toString(), {
+            params,
+            timeout: 20000,
+            clientIp,
+            cacheTtlMs: CACHE_TTL,
+          });
+          if (!fallbackInfo.failed && fallbackInfo.data) {
+            return res.json(fallbackInfo.data);
+          }
+        } catch {}
         res.setHeader('X-Upstream-Fallback', 'EMPTY_INFO');
         return res.json({});
       }
@@ -208,23 +245,17 @@ async function startServer() {
 
   // -------------------------------------------------------------
   // RECENTLY ADDED API (Top 100 with Posters & Metadata for instant homepage rendering)
-  // Served instantaneously from Hugging Face disk/RAM catalog store
+  // Always served from the SINGLE Master Catalog on Hugging Face disk
   // -------------------------------------------------------------
   app.get("/api/recently-added", async (req, res) => {
-    const { url, type = 'movies', limit: limitParam } = req.query;
-    if (!url || typeof url !== 'string') return res.status(400).json({ error: "URL is required" });
-
+    const { type = 'movies', limit: limitParam } = req.query;
     const limit = Math.min(parseInt(limitParam as string) || 100, 200);
     const action = type === 'series' ? 'get_series' : 'get_vod_streams';
-
-    let targetUrl = url;
-    try { targetUrl = decodeURIComponent(url); } catch (_) {}
-
     const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
     const clientIp = rawIp.split(',')[0].trim();
 
     try {
-      const entry = await ensureCatalogAvailable(targetUrl, { clientIp, waitForInitial: true });
+      const entry = await ensureCatalogAvailable(undefined, { clientIp, waitForInitial: true, requiredSection: type === 'series' ? 'series' : 'movies' });
       if (entry) {
         const list = type === 'series' ? entry.seriesSorted : entry.vodSorted;
         if (list.length > 0) {
@@ -234,15 +265,13 @@ async function startServer() {
       }
     } catch {}
 
-    let parsed: URL;
-    try {
-      parsed = new URL(targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`);
-    } catch {
-      return res.status(400).json({ error: "Invalid upstream URL" });
-    }
+    const master = getMasterCatalogProfile();
+    const parsed = new URL(master.baseUrl);
+    parsed.searchParams.set('username', master.username);
+    parsed.searchParams.set('password', master.password);
     parsed.searchParams.set('action', action);
 
-    const cacheKey = `recent_${type}_${parsed.origin}${parsed.searchParams.get('username')}_${limit}`;
+    const cacheKey = `recent_${type}_${master.catalogId}_${limit}`;
     const cached = proxyGenericCache.get(cacheKey);
     if (cached && cached.expiry > Date.now()) {
       return res.json(cached.data);
@@ -278,34 +307,26 @@ async function startServer() {
 
   // -------------------------------------------------------------
   // FULL LIBRARY SYNC API (For Search & Real Counts)
-  // Served directly from pre-built library_index.json in Hugging Face disk cache
+  // Always served from the SINGLE Master Catalog on Hugging Face disk
   // -------------------------------------------------------------
   app.get("/api/library-sync", async (req, res) => {
-    const { url } = req.query;
-    if (!url || typeof url !== 'string') return res.status(400).json({ error: "URL is required" });
-
-    let targetUrl = url;
-    try { targetUrl = decodeURIComponent(url); } catch (_) {}
-
     const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
     const clientIp = rawIp.split(',')[0].trim();
 
     try {
-      const entry = await ensureCatalogAvailable(targetUrl, { clientIp, waitForInitial: true });
+      const entry = await ensureCatalogAvailable(undefined, { clientIp, waitForInitial: true });
       if (entry && (entry.libraryIndex.totalMovies > 0 || entry.libraryIndex.totalSeries > 0)) {
         res.setHeader('X-Catalog-Store', 'HIT');
         return res.json(entry.libraryIndex);
       }
     } catch {}
 
-    let parsed: URL;
-    try {
-      parsed = new URL(targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`);
-    } catch {
-      return res.status(400).json({ error: "Invalid upstream URL" });
-    }
+    const master = getMasterCatalogProfile();
+    const parsed = new URL(master.baseUrl);
+    parsed.searchParams.set('username', master.username);
+    parsed.searchParams.set('password', master.password);
 
-    const cacheKey = `library_sync_${parsed.origin}${parsed.searchParams.get('username')}`;
+    const cacheKey = `library_sync_${master.catalogId}`;
     const cached = proxyGenericCache.get(cacheKey);
     if (cached && cached.expiry > Date.now()) {
       return res.json(cached.data);
@@ -412,31 +433,46 @@ async function startServer() {
     const { url, items } = req.body;
     if (!url || !Array.isArray(items)) return res.status(400).json({ error: "URL and items array are required" });
 
+    const master = getMasterCatalogProfile();
     let targetUrl = url;
     try { targetUrl = decodeURIComponent(url); } catch (_) {}
     const parsed = new URL(targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`);
-    const username = parsed.searchParams.get('username') || '';
-    const password = parsed.searchParams.get('password') || '';
-    const host = parsed.origin;
+    const username = parsed.searchParams.get('username') || master.username;
+    const password = parsed.searchParams.get('password') || master.password;
+    const rawHost = parsed.origin;
+    const playbackHost = isSelfAppHost(rawHost) ? master.origin : rawHost;
 
     const slice = items.slice(0, 30);
     const enrichedResults: Record<string, any> = {};
 
     await Promise.all(
       slice.map(async (item: any) => {
-        const key = `enrich_${item.stream_type}_${item.stream_id}`;
+        const key = `enrich_${playbackHost}_${item.stream_type}_${item.stream_id}`;
         const cached = proxyGenericCache.get(key);
         if (cached && cached.expiry > Date.now()) {
           enrichedResults[item.stream_id] = cached.data;
           return;
         }
 
+        const fetchInfoWithMasterFallback = async (actionParam: string, idParamName: string) => {
+          const primaryUrl = `${playbackHost}/player_api.php?username=${username}&password=${password}&action=${actionParam}&${idParamName}=${item.stream_id}`;
+          try {
+            const r = await axios.get(primaryUrl, { timeout: 10000, httpsAgent });
+            if (r?.data && (r.data.info || r.data.movie_data || r.data.series_info)) return r.data;
+          } catch {}
+          if (playbackHost !== master.origin) {
+            const masterUrl = `${master.baseUrl}?username=${master.username}&password=${master.password}&action=${actionParam}&${idParamName}=${item.stream_id}`;
+            const mr = await axios.get(masterUrl, { timeout: 10000, httpsAgent });
+            return mr.data;
+          }
+          return null;
+        };
+
         try {
           if (item.stream_type === 'series') {
-            const seriesInfoUrl = `${host}/player_api.php?username=${username}&password=${password}&action=get_series_info&series_id=${item.stream_id}`;
-            const r = await axios.get(seriesInfoUrl, { timeout: 10000, httpsAgent });
-            const info = r.data?.info || {};
-            const poster = info.cover || info.poster || r.data?.series_info?.cover || '';
+            const resData = await fetchInfoWithMasterFallback('get_series_info', 'series_id');
+            const info = resData?.info || {};
+            const poster = info.cover || info.poster || resData?.series_info?.cover || '';
             const data = {
               stream_id: item.stream_id,
               stream_type: 'series',
@@ -445,16 +481,14 @@ async function startServer() {
               rating: info.rating || '',
               cast: info.cast || '',
               genre: info.genre || '',
-              stream_url: `${host}/series/${username}/${password}/${item.stream_id}.mp4`
+              stream_url: `${playbackHost}/series/${username}/${password}/${item.stream_id}.mp4`
             };
             proxyGenericCache.set(key, { data, expiry: Date.now() + 60 * 60 * 1000 });
             enrichedResults[item.stream_id] = data;
           } else {
-            // movie
-            const vodInfoUrl = `${host}/player_api.php?username=${username}&password=${password}&action=get_vod_info&vod_id=${item.stream_id}`;
-            const r = await axios.get(vodInfoUrl, { timeout: 10000, httpsAgent });
-            const info = r.data?.info || {};
-            const movieData = r.data?.movie_data || {};
+            const resData = await fetchInfoWithMasterFallback('get_vod_info', 'vod_id');
+            const info = resData?.info || {};
+            const movieData = resData?.movie_data || {};
             const poster = info.movie_image || info.cover_big || movieData.stream_icon || '';
             const ext = movieData.container_extension || info.container_extension || 'mp4';
             const data = {
@@ -466,20 +500,19 @@ async function startServer() {
               cast: info.cast || '',
               genre: info.genre || '',
               container_extension: ext,
-              stream_url: `${host}/movie/${username}/${password}/${item.stream_id}.${ext}`
+              stream_url: `${playbackHost}/movie/${username}/${password}/${item.stream_id}.${ext}`
             };
             proxyGenericCache.set(key, { data, expiry: Date.now() + 60 * 60 * 1000 });
             enrichedResults[item.stream_id] = data;
           }
         } catch (e: any) {
-          // Fallback with minimal construction
           const ext = 'mp4';
           const type = item.stream_type === 'series' ? 'series' : 'movie';
           enrichedResults[item.stream_id] = {
             stream_id: item.stream_id,
             stream_type: item.stream_type,
             poster: '',
-            stream_url: `${host}/${type}/${username}/${password}/${item.stream_id}.${ext}`
+            stream_url: `${playbackHost}/${type}/${username}/${password}/${item.stream_id}.${ext}`
           };
         }
       })
@@ -490,20 +523,15 @@ async function startServer() {
 
   // -------------------------------------------------------------
   // LIGHTWEIGHT SEARCH INDEX API (Backward compatible)
-  // Uses disk-backed catalog snapshot when available
+  // Uses the SINGLE Master Catalog on Hugging Face disk
   // -------------------------------------------------------------
   app.get("/api/search-index", async (req, res) => {
-    const { url, type = 'all' } = req.query;
-    if (!url || typeof url !== 'string') return res.status(400).json({ error: "URL is required" });
-
-    let targetUrl = url;
-    try { targetUrl = decodeURIComponent(url); } catch (_) {}
-
+    const { type = 'all' } = req.query;
     const rawIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || req.ip || '';
     const clientIp = rawIp.split(',')[0].trim();
 
     try {
-      const entry = await ensureCatalogAvailable(targetUrl, { clientIp, waitForInitial: true });
+      const entry = await ensureCatalogAvailable(undefined, { clientIp, waitForInitial: true });
       if (entry) {
         const fetchVod = type === 'all' || type === 'movies';
         const fetchSeries = type === 'all' || type === 'series';
@@ -533,8 +561,11 @@ async function startServer() {
       }
     } catch {}
 
-    const parsed = new URL(targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`);
-    const cacheKey = `search_index_${type}_${parsed.origin}${parsed.searchParams.get('username')}`;
+    const master = getMasterCatalogProfile();
+    const parsed = new URL(master.baseUrl);
+    parsed.searchParams.set('username', master.username);
+    parsed.searchParams.set('password', master.password);
+    const cacheKey = `search_index_${type}_${master.catalogId}`;
     const cached = proxyGenericCache.get(cacheKey);
     if (cached && cached.expiry > Date.now()) {
       return res.json(cached.data);
