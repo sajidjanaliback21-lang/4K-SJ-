@@ -6039,9 +6039,35 @@ export default function App() {
         ) : activeTab === 'home' ? (
           <div className="space-y-10">
             {loadingHome && homeData.popularMovies.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-32 gap-4">
-                <Loader2 className="animate-spin text-cyan-500" size={48} />
-                <p className="text-white/40 font-medium">Loading Home Content...</p>
+              <div className="flex flex-col items-center justify-center py-24 md:py-32 px-4">
+                <div className="relative flex flex-col items-center gap-6 px-8 py-10 rounded-3xl bg-slate-950/70 border border-cyan-500/20 shadow-[0_0_60px_rgba(0,209,255,0.12)] backdrop-blur-xl max-w-sm w-full text-center overflow-hidden">
+                  <div className="absolute inset-0 bg-gradient-to-b from-cyan-500/5 to-transparent pointer-events-none" />
+                  <div className="relative w-20 h-20 flex items-center justify-center">
+                    <div className="absolute inset-0 rounded-full border-2 border-cyan-500/25 border-t-[#00D1FF] animate-spin" />
+                    <div className="absolute inset-2 rounded-full border border-dashed border-cyan-400/30 animate-spin" style={{ animationDirection: 'reverse', animationDuration: '4s' }} />
+                    <div className="w-11 h-11 rounded-full bg-[#00D1FF]/15 border border-[#00D1FF]/40 flex items-center justify-center shadow-[0_0_20px_rgba(0,209,255,0.3)]">
+                      <Play size={18} className="text-[#00D1FF] fill-[#00D1FF] ml-0.5 animate-pulse" />
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 h-6">
+                    {[0, 1, 2, 3, 4, 5, 6].map((bar) => (
+                      <motion.div
+                        key={bar}
+                        animate={{ height: [6, 22, 6], opacity: [0.3, 1, 0.3] }}
+                        transition={{ duration: 0.9, repeat: Infinity, delay: bar * 0.1, ease: 'easeInOut' }}
+                        className="w-[3px] bg-[#00D1FF] rounded-full shadow-[0_0_8px_rgba(0,209,255,0.4)]"
+                      />
+                    ))}
+                  </div>
+                  <div className="space-y-1.5 relative">
+                    <p className="text-xs font-black tracking-[0.25em] uppercase text-white">
+                      LOADING VIDEO PLAYER & LIBRARY
+                    </p>
+                    <p className="text-[11px] text-cyan-300/70 font-medium">
+                      Preparing movies, series & live streams...
+                    </p>
+                  </div>
+                </div>
               </div>
             ) : error && homeData.popularMovies.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-32 gap-6 text-center max-w-md mx-auto px-6">

@@ -221,6 +221,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [trebleGain, setTrebleGain] = useState(0);
   const [volumeBoost, setVolumeBoost] = useState(1.0);
   const [liveViewers, setLiveViewers] = useState<number | null>(null);
+  const [embedLoading, setEmbedLoading] = useState(true);
+  const [embedTimedOut, setEmbedTimedOut] = useState(false);
+  const [embedAttempt, setEmbedAttempt] = useState(0);
+  const [bypassSandboxLocal, setBypassSandboxLocal] = useState(false);
+  const embedLoadTimerRef = useRef<any>(null);
 
   useEffect(() => {
     if (!options.show_live_viewer_count) {
@@ -552,49 +557,86 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const getAutoplayUrl = (url: string) => {
     if (!url) return '';
+    const trimmed = url.trim();
+    // Never mutate webpage links or custom drive/embed links with arbitrary query parameters (breaks WAF/token checks)
+    if (options.is_webpage) {
+      return trimmed;
+    }
     try {
-      let fullUrl = url;
-      if (!url.startsWith('http://') && !url.startsWith('https://') && !url.startsWith('//')) {
-        fullUrl = 'https://' + url;
+      let fullUrl = trimmed;
+      if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://') && !trimmed.startsWith('//')) {
+        fullUrl = 'https://' + trimmed;
       }
       const parsedUrl = new URL(fullUrl);
-      
-      if (parsedUrl.hostname.includes('youtube.com') || parsedUrl.hostname.includes('youtu.be')) {
+      const host = parsedUrl.hostname.toLowerCase();
+
+      if (host.includes('youtube.com') || host.includes('youtu.be')) {
         parsedUrl.searchParams.set('autoplay', '1');
-        parsedUrl.searchParams.set('mute', '0');
         parsedUrl.searchParams.set('playsinline', '1');
-      } else if (parsedUrl.hostname.includes('vimeo.com')) {
-        parsedUrl.searchParams.set('autoplay', '1');
-        parsedUrl.searchParams.set('muted', '0');
-        parsedUrl.searchParams.set('playsinline', '1');
-      } else if (parsedUrl.hostname.includes('blogger.com')) {
-        parsedUrl.searchParams.set('autoplay', 'true');
-        parsedUrl.searchParams.set('muted', 'false');
-      } else {
-        parsedUrl.searchParams.set('autoplay', '1');
-        parsedUrl.searchParams.set('autoPlay', 'true');
-        parsedUrl.searchParams.set('autoplay_on_load', '1');
-        parsedUrl.searchParams.set('autostart', 'true');
-        parsedUrl.searchParams.set('mute', '0');
-        parsedUrl.searchParams.set('muted', 'false');
-        parsedUrl.searchParams.set('muted_state', '0');
-        parsedUrl.searchParams.set('play', '1');
-        parsedUrl.searchParams.set('volume', '100');
-        parsedUrl.searchParams.set('playsinline', '1');
-        parsedUrl.searchParams.set('sound', '1');
-        parsedUrl.searchParams.set('unmute', 'true');
-        parsedUrl.searchParams.set('audio', 'true');
+        return parsedUrl.toString();
       }
-      return parsedUrl.toString();
-    } catch (e) {
-      const separator = url.includes('?') ? '&' : '?';
-      return `${url}${separator}autoplay=1&autoPlay=true&autoplay_on_load=1&autostart=true&mute=0&muted=false&muted_state=0&play=1&volume=100&playsinline=1&sound=1&unmute=true&audio=true`;
+      if (host.includes('vimeo.com')) {
+        parsedUrl.searchParams.set('autoplay', '1');
+        parsedUrl.searchParams.set('playsinline', '1');
+        return parsedUrl.toString();
+      }
+      if (host.includes('dailymotion.com')) {
+        parsedUrl.searchParams.set('autoplay', '1');
+        return parsedUrl.toString();
+      }
+      if (host.includes('blogger.com')) {
+        parsedUrl.searchParams.set('autoplay', 'true');
+        return parsedUrl.toString();
+      }
+      // Custom embed servers: keep original URL & signed parameters clean
+      return fullUrl;
+    } catch {
+      return trimmed;
     }
   };
 
   const source = options.sources[0];
   const originalUrl = source?.src || '';
   const sourceUrl = getProxiedUrl(originalUrl);
+  const isEmbedMode = isEmbeddable(originalUrl) || !!options.is_webpage;
+
+  useEffect(() => {
+    if (!isEmbedMode) return;
+    setEmbedLoading(true);
+    setEmbedTimedOut(false);
+
+    if (embedLoadTimerRef.current) {
+      clearTimeout(embedLoadTimerRef.current);
+    }
+    const timeoutId = setTimeout(() => {
+      setEmbedTimedOut(true);
+    }, 8500);
+    embedLoadTimerRef.current = timeoutId;
+
+    return () => {
+      clearTimeout(timeoutId);
+    };
+  }, [originalUrl, isEmbedMode, embedAttempt, bypassSandboxLocal]);
+
+  const handleIframeLoad = () => {
+    if (embedLoadTimerRef.current) {
+      clearTimeout(embedLoadTimerRef.current);
+      embedLoadTimerRef.current = null;
+    }
+    setTimeout(() => {
+      setEmbedLoading(false);
+      setEmbedTimedOut(false);
+    }, 350);
+  };
+
+  const handleRetryEmbed = (disableSandbox = false) => {
+    if (disableSandbox) {
+      setBypassSandboxLocal(true);
+    }
+    setEmbedLoading(true);
+    setEmbedTimedOut(false);
+    setEmbedAttempt((prev) => prev + 1);
+  };
 
   const [isAntiPopupActive, setIsAntiPopupActive] = useState(() => {
     const saved = localStorage.getItem('anti_popup_enabled');
@@ -2505,19 +2547,19 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
       <AnimatePresence>
-        {isLoading && !isEmbeddable(originalUrl) && !options.is_webpage && (
+        {((!isEmbedMode && isLoading) || (isEmbedMode && embedLoading)) && (
           <motion.div 
             initial={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.8, ease: "easeInOut" }}
-            className="absolute inset-0 z-[100] bg-[#080808] flex flex-col items-center justify-center p-4 text-center select-none"
+            transition={{ duration: 0.55, ease: "easeInOut" }}
+            className="absolute inset-0 z-[100] bg-[#060911] flex flex-col items-center justify-center p-4 text-center select-none"
           >
             {/* Minimal Ambient Glow */}
             <div className="absolute inset-0 pointer-events-none overflow-hidden">
-              <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full h-full max-w-[350px] max-h-[350px] bg-[#00D1FF]/5 blur-[80px] rounded-full" />
+              <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full h-full max-w-[360px] max-h-[360px] bg-[#00D1FF]/10 blur-[80px] rounded-full animate-pulse" />
             </div>
 
-            <div className="relative flex flex-col items-center gap-8 md:gap-10 w-full max-w-[300px]">
+            <div className="relative flex flex-col items-center gap-6 md:gap-8 w-full max-w-[340px]">
               {/* Premium Branding - Polished typography */}
               <motion.div
                 initial={{ opacity: 0, scale: 0.95 }}
@@ -2534,101 +2576,179 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <motion.div 
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 0.8 }}
-                  transition={{ delay: 0.3 }}
+                  transition={{ delay: 0.25 }}
                   className="text-[#00D1FF]/70 text-[9px] md:text-[10px] font-medium tracking-[0.6em] uppercase ml-2"
                 >
-                  PREMIUM EXPERIENCE
+                  {isEmbedMode ? 'THEATER VIDEO PLAYER' : 'PREMIUM EXPERIENCE'}
                 </motion.div>
 
                 <div className="h-[1px] w-24 bg-gradient-to-r from-transparent via-[#00D1FF]/30 to-transparent mt-3" />
               </motion.div>
 
-              {/* Horizontal Sequence Animation */}
-              <div className="flex items-center gap-1.5 h-6">
-                {[0, 1, 2, 3, 4].map((i) => (
+              {/* Horizontal Equalizer Sequence Animation */}
+              <div className="flex items-center gap-1.5 h-7">
+                {[0, 1, 2, 3, 4, 5, 6].map((i) => (
                   <motion.div
                     key={i}
                     animate={{ 
-                      height: [8, 24, 8],
-                      opacity: [0.2, 1, 0.2],
+                      height: [8, 26, 8],
+                      opacity: [0.25, 1, 0.25],
                     }}
                     transition={{ 
-                      duration: 1, 
+                      duration: 0.95, 
                       repeat: Infinity, 
-                      delay: i * 0.15,
+                      delay: i * 0.11,
                       ease: "easeInOut"
                     }}
-                    className="w-[3px] bg-[#00D1FF] rounded-full shadow-[0_0_8px_rgba(0,209,255,0.3)]"
+                    className="w-[3px] bg-gradient-to-t from-cyan-500 to-[#00D1FF] rounded-full shadow-[0_0_10px_rgba(0,209,255,0.45)]"
                   />
                 ))}
               </div>
 
               {/* Status Section */}
-              <div className="flex flex-col items-center gap-3">
+              <div className="flex flex-col items-center gap-2.5">
                 <motion.span
-                  key={loadingText}
+                  key={isEmbedMode ? 'embed-loading' : loadingText}
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
-                  className="text-white font-bold tracking-[0.25em] uppercase text-[11px] md:text-xs"
+                  className="text-white font-bold tracking-[0.22em] uppercase text-[11px] md:text-xs"
                 >
-                  {loadingText}
+                  {isEmbedMode
+                    ? (embedTimedOut ? 'STILL CONNECTING STREAM...' : 'LOADING VIDEO PLAYER...')
+                    : loadingText}
                 </motion.span>
                 
                 <motion.div
                   initial={{ opacity: 0 }}
-                  animate={{ opacity: 0.4 }}
-                  transition={{ delay: 0.5 }}
-                  className="text-white text-[9px] tracking-[0.1em] uppercase font-light"
+                  animate={{ opacity: 0.55 }}
+                  transition={{ delay: 0.35 }}
+                  className="text-white text-[9px] tracking-[0.12em] uppercase font-light"
                 >
-                  PLEASE WAIT 5 TO 10 SECONDS
+                  {isEmbedMode
+                    ? (embedTimedOut ? 'Slow remote host response — you can retry or switch mode' : 'Connecting securely to stream source...')
+                    : 'PLEASE WAIT 5 TO 10 SECONDS'}
                 </motion.div>
+
+                {isEmbedMode && embedTimedOut && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => handleRetryEmbed(false)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#00D1FF] text-black text-[10px] font-black uppercase tracking-wider hover:bg-cyan-300 transition-colors cursor-pointer"
+                    >
+                      <RotateCcw size={12} /> Reload Player
+                    </button>
+                    {!bypassSandboxLocal && !options.sandbox_disabled && (
+                      <button
+                        type="button"
+                        onClick={() => handleRetryEmbed(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[10px] font-black uppercase tracking-wider hover:bg-amber-500/30 transition-colors cursor-pointer"
+                      >
+                        <Zap size={12} /> Compatibility Mode
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setEmbedLoading(false)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 text-white/80 text-[10px] font-bold uppercase tracking-wider hover:bg-white/20 transition-colors cursor-pointer"
+                    >
+                      Show Frame
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {(isEmbeddable(originalUrl) || options.is_webpage) ? (
-        <div className="absolute inset-0 w-full h-full bg-black">
+      {isEmbedMode ? (
+        <div className="absolute inset-0 w-full h-full bg-[#050811]">
           {options.iframe_cropping ? (
-            <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: '#000' }}>
+            <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: '#050811' }}>
               <iframe 
+                key={`${originalUrl}-${embedAttempt}-${bypassSandboxLocal ? 'nosb' : 'sb'}`}
                 src={getAutoplayUrl(originalUrl)} 
-                style={{ position: 'absolute', top: '-90px', left: '0', width: '100%', height: 'calc(100% + 90px)' }} 
+                onLoad={handleIframeLoad}
+                style={{ position: 'absolute', top: '-90px', left: '0', width: '100%', height: 'calc(100% + 90px)', backgroundColor: '#050811', colorScheme: 'dark' }} 
                 frameBorder="0" 
                 allowFullScreen
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                referrerPolicy="no-referrer"
-                sandbox={options.sandbox_disabled ? undefined : (options.is_webpage ? "allow-scripts allow-same-origin allow-presentation allow-forms allow-pointer-lock" : (isAntiPopupActive ? "allow-scripts allow-same-origin allow-presentation allow-forms allow-pointer-lock" : undefined))}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                referrerPolicy="strict-origin-when-cross-origin"
+                sandbox={
+                  options.sandbox_disabled || bypassSandboxLocal
+                    ? undefined
+                    : (options.is_webpage || isAntiPopupActive
+                        ? "allow-scripts allow-same-origin allow-presentation allow-forms allow-pointer-lock"
+                        : undefined)
+                }
               />
             </div>
           ) : (
             <iframe
+              key={`${originalUrl}-${embedAttempt}-${bypassSandboxLocal ? 'nosb' : 'sb'}`}
               src={getAutoplayUrl(originalUrl)}
+              onLoad={handleIframeLoad}
+              style={{ backgroundColor: '#050811', colorScheme: 'dark' }}
               className="w-full h-full border-0 m-0 p-0"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
               allowFullScreen
-              referrerPolicy="no-referrer"
-              sandbox={options.sandbox_disabled ? undefined : (options.is_webpage ? "allow-scripts allow-same-origin allow-presentation allow-forms allow-pointer-lock" : (isAntiPopupActive ? "allow-scripts allow-same-origin allow-presentation allow-forms allow-pointer-lock" : undefined))}
+              referrerPolicy="strict-origin-when-cross-origin"
+              sandbox={
+                options.sandbox_disabled || bypassSandboxLocal
+                  ? undefined
+                  : (options.is_webpage || isAntiPopupActive
+                      ? "allow-scripts allow-same-origin allow-presentation allow-forms allow-pointer-lock"
+                      : undefined)
+              }
             />
           )}
-          {/* Floating Ad-Shield / Anti-Popup Controller */}
-          {!options.is_webpage && (
-            <div className="absolute top-[20px] left-[20px] z-[99] pointer-events-auto flex items-center gap-2">
+          {/* Floating Ad-Shield + Reload / Blank-Page Recovery Controls */}
+          <div className="absolute top-[16px] left-[16px] z-[99] pointer-events-auto flex items-center gap-1.5">
+            {!options.is_webpage && (
               <button
                 type="button"
                 onClick={toggleAntiPopup}
                 className={`w-8 h-8 rounded-full flex items-center justify-center backdrop-blur-md border transition-all duration-300 shadow-lg cursor-pointer ${
                   isAntiPopupActive 
-                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/25 animate-none' 
+                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/25' 
                     : 'bg-rose-500/15 border-rose-500/30 text-rose-400 hover:bg-rose-500/25'
                 }`}
                 title={isAntiPopupActive ? "Disable Anti-Popup (If player fails)" : "Enable Anti-Popup AdBlocker"}
               >
                 <Shield className={`w-4 h-4 ${isAntiPopupActive ? 'text-emerald-400' : 'text-rose-400 animate-pulse'}`} />
               </button>
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              onClick={() => handleRetryEmbed(false)}
+              className="w-8 h-8 rounded-full flex items-center justify-center bg-black/60 hover:bg-[#00D1FF]/20 text-white/80 hover:text-[#00D1FF] backdrop-blur-md border border-white/15 transition-all shadow-lg cursor-pointer"
+              title="Reload Player"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            {!options.sandbox_disabled && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !bypassSandboxLocal;
+                  setBypassSandboxLocal(next);
+                  setEmbedLoading(true);
+                  setEmbedTimedOut(false);
+                  setEmbedAttempt((prev) => prev + 1);
+                }}
+                className={`px-2.5 h-8 rounded-full flex items-center gap-1 backdrop-blur-md border text-[10px] font-bold uppercase tracking-wider transition-all shadow-lg cursor-pointer ${
+                  bypassSandboxLocal
+                    ? 'bg-amber-500/25 border-amber-400/50 text-amber-300'
+                    : 'bg-black/60 border-white/15 text-white/75 hover:text-amber-300 hover:border-amber-400/40'
+                }`}
+                title="Fix blank/white screen by toggling compatibility mode"
+              >
+                <Zap className="w-3 h-3" />
+                <span className="hidden sm:inline">{bypassSandboxLocal ? 'Compat On' : 'Fix Screen'}</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div 
