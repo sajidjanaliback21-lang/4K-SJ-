@@ -118,8 +118,9 @@ async function startServer() {
       fullUrl = decodeURIComponent(url);
     } catch (_) {}
 
-    // Safeguard: never allow proxy to call the Hugging Face / app self-domain recursively
-    if (isSelfAppHost(fullUrl)) {
+    // Safeguard: never allow proxy to call the Hugging Face / portal self-domain recursively
+    const reqHostHeader = req.get('host') || '';
+    if (isSelfAppHost(fullUrl, reqHostHeader)) {
       try {
         const u = new URL(fullUrl.startsWith('http') ? fullUrl : `https://${fullUrl}`);
         fullUrl = `${master.origin}${u.pathname}${u.search}`;
@@ -145,6 +146,7 @@ async function startServer() {
     const INFO_ACTIONS = new Set(['get_vod_info', 'get_series_info']);
     const isListEndpoint = LIST_ACTIONS.has(action);
     const isInfoEndpoint = INFO_ACTIONS.has(action);
+    const isLoginEndpoint = !isListEndpoint && !isInfoEndpoint && fullUrl.toLowerCase().includes('player_api.php');
 
     // ALWAYS serve shared playlist & categories from the SINGLE Master Catalog on Hugging Face disk
     if (isListEndpoint) {
@@ -209,9 +211,10 @@ async function startServer() {
     try {
       const result = await fetchUpstreamWithResilience(fullUrl, {
         params,
-        timeout: 35000,
+        timeout: isLoginEndpoint ? 18000 : 35000,
         clientIp,
-        cacheTtlMs: CACHE_TTL,
+        cacheTtlMs: isLoginEndpoint ? 0 : CACHE_TTL,
+        bypassMemoryCache: isLoginEndpoint,
         allowListCooldown: false,
       });
 
@@ -224,15 +227,19 @@ async function startServer() {
             !result.data.movie_data &&
             !result.data.seasons));
 
-      if (!result.failed && !isEmptyInfoResult) {
+      const isInvalidLoginPayload =
+        isLoginEndpoint &&
+        (!result.data || typeof result.data !== 'object' || (!result.data.user_info && !result.data.server_info));
+
+      if (!result.failed && !isEmptyInfoResult && !isInvalidLoginPayload) {
         res.setHeader('X-Cache-Lookup', result.fromCache ? 'HIT' : 'MISS');
         return res.json(result.data);
       }
 
-      if (!isInfoEndpoint) {
+      if (!isInfoEndpoint && !isLoginEndpoint) {
         return res.json({});
       }
-      throw new Error('Empty info response from primary host');
+      throw new Error(isLoginEndpoint ? 'Invalid login payload from primary host' : 'Empty info response from primary host');
     } catch (error: any) {
       // If info endpoint fails on reseller host, fallback cleanly to Master IPTV host for movie/series metadata
       if (isInfoEndpoint) {
@@ -254,6 +261,25 @@ async function startServer() {
         } catch {}
         res.setHeader('X-Upstream-Fallback', 'EMPTY_INFO');
         return res.json({});
+      }
+
+      // If login endpoint fails on a custom reseller host, retry on Master origin with the USER's own credentials
+      if (isLoginEndpoint && parsedFull && parsedFull.origin.toLowerCase() !== master.origin.toLowerCase()) {
+        try {
+          const retryMasterLogin = new URL(master.baseUrl);
+          retryMasterLogin.search = parsedFull.search;
+          const retryResult = await fetchUpstreamWithResilience(retryMasterLogin.toString(), {
+            params,
+            timeout: 18000,
+            clientIp,
+            cacheTtlMs: 0,
+            bypassMemoryCache: true,
+            allowListCooldown: false,
+          });
+          if (!retryResult.failed && retryResult.data && typeof retryResult.data === 'object' && (retryResult.data.user_info || retryResult.data.server_info)) {
+            return res.json(retryResult.data);
+          }
+        } catch {}
       }
 
       const status = error?.response?.status || 500;

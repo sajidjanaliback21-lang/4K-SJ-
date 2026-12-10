@@ -7,12 +7,27 @@ export const DEFAULT_CREDENTIALS: XtreamCredentials = {
   password: '62246624',
 };
 
-const SELF_APP_HOSTS = ['lb-skip.vercel.app', '4ksjpun-lbff.hf.space', '60fpssj-60fps10.hf.space'];
-const isSelfAppHost = (u: string): boolean => SELF_APP_HOSTS.some((h) => u.toLowerCase().includes(h));
+const SELF_APP_HOSTS = ['lb-skip.vercel.app', '4ksjpun-lbff.hf.space', '60fpssj-60fps10.hf.space', 'sj.4kott.online'];
+export const isSelfAppHost = (u: string): boolean => {
+  const lower = String(u || '').toLowerCase();
+  if (SELF_APP_HOSTS.some((h) => lower.includes(h))) return true;
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    const curHost = window.location.hostname.toLowerCase();
+    if (curHost && curHost !== 'localhost' && curHost !== '127.0.0.1' && curHost !== '4kott.online') {
+      try {
+        const parsedHost = new URL(lower.startsWith('http') ? lower : `https://${lower}`).hostname.toLowerCase();
+        if (parsedHost === curHost) return true;
+      } catch {
+        if (lower === curHost || lower.includes(`//${curHost}`)) return true;
+      }
+    }
+  }
+  return false;
+};
 
-const sanitizeHost = (host: string): string => {
-  // 1. If an active live server URL is set globally (via real-time Firestore sync for active reseller or global settings), ALWAYS prioritize it!
-  if (typeof window !== 'undefined') {
+const sanitizeHost = (host: string, bypassGlobalOverride: boolean = false): string => {
+  // 1. Unless explicitly bypassing global overrides (e.g. login fallback), prioritize live Firestore server URL
+  if (!bypassGlobalOverride && typeof window !== 'undefined') {
     if ((window as any).activeServerUrl) {
       const live = ((window as any).activeServerUrl || '').trim();
       if (live && live !== 'N/A' && !isSelfAppHost(live)) {
@@ -37,8 +52,8 @@ const sanitizeHost = (host: string): string => {
   }
 
   // 2. Otherwise sanitize the passed host
-  let cleanHost = host || '';
-  if (!cleanHost || isSelfAppHost(cleanHost)) {
+  let cleanHost = (host || '').trim();
+  if (!cleanHost || cleanHost === 'N/A' || isSelfAppHost(cleanHost)) {
     return 'https://4kott.online';
   }
   if (!cleanHost.startsWith('http://') && !cleanHost.startsWith('https://')) {
@@ -70,90 +85,156 @@ const proxyRequest = async (params: any, retries = 3, backoff = 1000): Promise<a
 };
 
 export const xtreamApi = {
-  login: async (creds: XtreamCredentials): Promise<LoginResponse> => {
-    const host = sanitizeHost(creds.host);
-    const url = `${host}/player_api.php?username=${creds.username}&password=${creds.password}`;
-    return proxyRequest({ url });
+  login: async (creds: XtreamCredentials, bypassGlobalOverride: boolean = false): Promise<LoginResponse> => {
+    const host = sanitizeHost(creds.host, bypassGlobalOverride);
+    const u = encodeURIComponent(creds.username || '');
+    const p = encodeURIComponent(creds.password || '');
+    const url = `${host}/player_api.php?username=${u}&password=${p}`;
+
+    // 1. Try direct browser HTTPS auth first (uses user's own IP, bypassing any shared server/HF IP ban)
+    if (typeof window !== 'undefined' && host.startsWith('https://')) {
+      try {
+        const directRes = await axios.get(`${host}/player_api.php`, {
+          params: { username: creds.username, password: creds.password },
+          timeout: 12000,
+        });
+        if (directRes?.data && typeof directRes.data === 'object' && (directRes.data.user_info || directRes.data.server_info)) {
+          return directRes.data;
+        }
+      } catch (directErr: any) {
+        if (directErr?.response?.data && typeof directErr.response.data === 'object' && directErr.response.data.user_info) {
+          return directErr.response.data;
+        }
+      }
+    }
+
+    // 2. Fallback to backend proxy (handles HTTP-only reseller panels or panels without CORS headers)
+    try {
+      return await proxyRequest({ url });
+    } catch (proxyErr: any) {
+      // 3. If HTTP-only host got server-blocked (403/5xx), also attempt HTTPS direct from user's browser
+      if (typeof window !== 'undefined' && host.startsWith('http://')) {
+        try {
+          const httpsHost = host.replace(/^http:\/\//i, 'https://');
+          const directHttpsRes = await axios.get(`${httpsHost}/player_api.php`, {
+            params: { username: creds.username, password: creds.password },
+            timeout: 12000,
+          });
+          if (directHttpsRes?.data && typeof directHttpsRes.data === 'object' && (directHttpsRes.data.user_info || directHttpsRes.data.server_info)) {
+            return directHttpsRes.data;
+          }
+        } catch {
+          // preserve original proxyErr below
+        }
+      }
+      throw proxyErr;
+    }
   },
 
   getMovieCategories: async (creds: XtreamCredentials): Promise<Category[]> => {
     const host = sanitizeHost(creds.host);
-    const url = `${host}/player_api.php?username=${creds.username}&password=${creds.password}&action=get_vod_categories`;
+    const url = `${host}/player_api.php?username=${encodeURIComponent(creds.username || '')}&password=${encodeURIComponent(creds.password || '')}&action=get_vod_categories`;
     const data = await proxyRequest({ url });
     return Array.isArray(data) ? data : [];
   },
 
   getMovies: async (creds: XtreamCredentials, categoryId: string = '0'): Promise<Stream[]> => {
     const host = sanitizeHost(creds.host);
-    const catParam = categoryId && categoryId !== '0' ? `&category_id=${categoryId}` : '&category_id=0';
-    const url = `${host}/player_api.php?username=${creds.username}&password=${creds.password}&action=get_vod_streams${catParam}`;
+    const catParam = categoryId && categoryId !== '0' ? `&category_id=${encodeURIComponent(categoryId)}` : '&category_id=0';
+    const url = `${host}/player_api.php?username=${encodeURIComponent(creds.username || '')}&password=${encodeURIComponent(creds.password || '')}&action=get_vod_streams${catParam}`;
     const data = await proxyRequest({ url });
     return Array.isArray(data) ? data : [];
   },
 
   getSeriesCategories: async (creds: XtreamCredentials): Promise<Category[]> => {
     const host = sanitizeHost(creds.host);
-    const url = `${host}/player_api.php?username=${creds.username}&password=${creds.password}&action=get_series_categories`;
+    const url = `${host}/player_api.php?username=${encodeURIComponent(creds.username || '')}&password=${encodeURIComponent(creds.password || '')}&action=get_series_categories`;
     const data = await proxyRequest({ url });
     return Array.isArray(data) ? data : [];
   },
 
   getSeries: async (creds: XtreamCredentials, categoryId: string = '0'): Promise<Series[]> => {
     const host = sanitizeHost(creds.host);
-    const catParam = categoryId && categoryId !== '0' ? `&category_id=${categoryId}` : '&category_id=0';
-    const url = `${host}/player_api.php?username=${creds.username}&password=${creds.password}&action=get_series${catParam}`;
+    const catParam = categoryId && categoryId !== '0' ? `&category_id=${encodeURIComponent(categoryId)}` : '&category_id=0';
+    const url = `${host}/player_api.php?username=${encodeURIComponent(creds.username || '')}&password=${encodeURIComponent(creds.password || '')}&action=get_series${catParam}`;
     const data = await proxyRequest({ url });
     return Array.isArray(data) ? data : [];
   },
 
   getSeriesInfo: async (creds: XtreamCredentials, seriesId: string): Promise<any> => {
     const host = sanitizeHost(creds.host);
-    const url = `${host}/player_api.php?username=${creds.username}&password=${creds.password}&action=get_series_info&series_id=${seriesId}`;
+    const url = `${host}/player_api.php?username=${encodeURIComponent(creds.username || '')}&password=${encodeURIComponent(creds.password || '')}&action=get_series_info&series_id=${encodeURIComponent(seriesId)}`;
     try {
-      return await proxyRequest({ url });
+      const data = await proxyRequest({ url });
+      if (data && typeof data === 'object' && (data.episodes || data.seasons || data.info)) {
+        return data;
+      }
     } catch (err: any) {
       console.warn(`Upstream series info unavailable for series ${seriesId}:`, err?.message || err);
-      return null;
     }
+    if (typeof window !== 'undefined' && host.startsWith('https://')) {
+      try {
+        const directRes = await axios.get(`${host}/player_api.php`, {
+          params: { username: creds.username, password: creds.password, action: 'get_series_info', series_id: seriesId },
+          timeout: 15000,
+        });
+        if (directRes?.data && typeof directRes.data === 'object') return directRes.data;
+      } catch {}
+    }
+    return null;
   },
 
   getMovieInfo: async (creds: XtreamCredentials, movieId: string): Promise<any> => {
     const host = sanitizeHost(creds.host);
-    const url = `${host}/player_api.php?username=${creds.username}&password=${creds.password}&action=get_vod_info&vod_id=${movieId}`;
+    const url = `${host}/player_api.php?username=${encodeURIComponent(creds.username || '')}&password=${encodeURIComponent(creds.password || '')}&action=get_vod_info&vod_id=${encodeURIComponent(movieId)}`;
     try {
-      return await proxyRequest({ url });
+      const data = await proxyRequest({ url });
+      if (data && typeof data === 'object' && (data.info || data.movie_data)) {
+        return data;
+      }
     } catch (err: any) {
       console.warn(`Upstream VOD info unavailable for movie ${movieId}:`, err?.message || err);
-      return null;
     }
+    if (typeof window !== 'undefined' && host.startsWith('https://')) {
+      try {
+        const directRes = await axios.get(`${host}/player_api.php`, {
+          params: { username: creds.username, password: creds.password, action: 'get_vod_info', vod_id: movieId },
+          timeout: 15000,
+        });
+        if (directRes?.data && typeof directRes.data === 'object') return directRes.data;
+      } catch {}
+    }
+    return null;
   },
 
   getLiveCategories: async (creds: XtreamCredentials): Promise<Category[]> => {
     const host = sanitizeHost(creds.host);
-    const url = `${host}/player_api.php?username=${creds.username}&password=${creds.password}&action=get_live_categories`;
+    const url = `${host}/player_api.php?username=${encodeURIComponent(creds.username || '')}&password=${encodeURIComponent(creds.password || '')}&action=get_live_categories`;
     const data = await proxyRequest({ url });
     return Array.isArray(data) ? data : [];
   },
 
   getLiveStreams: async (creds: XtreamCredentials, categoryId: string = '0'): Promise<LiveStream[]> => {
     const host = sanitizeHost(creds.host);
-    const url = `${host}/player_api.php?username=${creds.username}&password=${creds.password}&action=get_live_streams${categoryId !== '0' ? `&category_id=${categoryId}` : ''}`;
+    const url = `${host}/player_api.php?username=${encodeURIComponent(creds.username || '')}&password=${encodeURIComponent(creds.password || '')}&action=get_live_streams${categoryId !== '0' ? `&category_id=${encodeURIComponent(categoryId)}` : ''}`;
     const data = await proxyRequest({ url });
     return Array.isArray(data) ? data : [];
   },
 
   getStreamUrl: (creds: XtreamCredentials, streamId: string, extension: string = 'mp4', type: 'movie' | 'series' | 'live' = 'movie') => {
     const host = sanitizeHost(creds.host);
+    const u = encodeURIComponent(creds.username || '');
+    const p = encodeURIComponent(creds.password || '');
     if (type === 'live') {
-      return `${host}/live/${creds.username}/${creds.password}/${streamId}.m3u8`;
+      return `${host}/live/${u}/${p}/${streamId}.m3u8`;
     }
-    return `${host}/${type}/${creds.username}/${creds.password}/${streamId}.${extension}`;
+    return `${host}/${type}/${u}/${p}/${streamId}.${extension}`;
   },
 
   // Optimized Lazy-Loading: Top 100 Recently Added items (with posters & metadata)
   getRecentlyAdded: async (creds: XtreamCredentials, type: 'movies' | 'series', limit: number = 100): Promise<any[]> => {
     const host = sanitizeHost(creds.host);
-    const url = `${host}/player_api.php?username=${creds.username}&password=${creds.password}`;
+    const url = `${host}/player_api.php?username=${encodeURIComponent(creds.username || '')}&password=${encodeURIComponent(creds.password || '')}`;
     try {
       const response = await axios.get('/api/recently-added', {
         params: { url, type, limit },

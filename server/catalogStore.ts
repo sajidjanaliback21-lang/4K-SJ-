@@ -14,9 +14,23 @@ const DEFAULT_SYNC_INTERVAL_MIN = Math.max(5, parseInt(process.env.CATALOG_SYNC_
 const SYNC_INTERVAL_MS = DEFAULT_SYNC_INTERVAL_MIN * 60 * 1000;
 const MAX_IN_MEMORY_CATALOGS = 3;
 
-const SELF_APP_HOSTS = ['4ksjpun-lbff.hf.space', '60fpssj-60fps10.hf.space', 'lb-skip.vercel.app'];
-export const isSelfAppHost = (urlStr: string): boolean =>
-  SELF_APP_HOSTS.some((h) => String(urlStr || '').toLowerCase().includes(h));
+const SELF_APP_HOSTS = ['4ksjpun-lbff.hf.space', '60fpssj-60fps10.hf.space', 'lb-skip.vercel.app', 'sj.4kott.online'];
+export const isSelfAppHost = (urlStr: string, reqHostHeader?: string): boolean => {
+  const lower = String(urlStr || '').toLowerCase();
+  if (SELF_APP_HOSTS.some((h) => lower.includes(h))) return true;
+  if (reqHostHeader) {
+    const cleanReqHost = reqHostHeader.split(':')[0].trim().toLowerCase();
+    if (cleanReqHost && cleanReqHost !== 'localhost' && cleanReqHost !== '127.0.0.1' && cleanReqHost !== '4kott.online') {
+      try {
+        const parsedHost = new URL(lower.startsWith('http') ? lower : `https://${lower}`).hostname.toLowerCase();
+        if (parsedHost === cleanReqHost) return true;
+      } catch {
+        if (lower === cleanReqHost || lower.includes(`//${cleanReqHost}`)) return true;
+      }
+    }
+  }
+  return false;
+};
 
 const rawEnvHost = (process.env.IPTV_HOST || '').trim();
 export const MASTER_CATALOG_HOST = (rawEnvHost && !isSelfAppHost(rawEnvHost) ? rawEnvHost : 'https://4kott.online')
@@ -195,10 +209,12 @@ export const fetchUpstreamWithResilience = async (
 
         if (response.status === 200 && response.data !== undefined && response.data !== null) {
           upstreamHostCooldownUntil.delete(hostKey);
-          proxyGenericCache.set(canonicalKey, {
-            data: response.data,
-            expiry: Date.now() + cacheTtlMs,
-          });
+          if (cacheTtlMs > 0 && !bypassMemoryCache) {
+            proxyGenericCache.set(canonicalKey, {
+              data: response.data,
+              expiry: Date.now() + cacheTtlMs,
+            });
+          }
           return { data: response.data, fromCache: false };
         }
       } catch (err: any) {
@@ -223,7 +239,7 @@ export const fetchUpstreamWithResilience = async (
       }
     }
 
-    if (cached) {
+    if (!bypassMemoryCache && cached && cached.expiry > Date.now()) {
       return { data: cached.data, fromCache: true };
     }
 

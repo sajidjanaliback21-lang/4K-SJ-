@@ -67,7 +67,7 @@ import {
 } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import { xtreamApi, DEFAULT_CREDENTIALS } from './lib/api';
+import { xtreamApi, DEFAULT_CREDENTIALS, isSelfAppHost } from './lib/api';
 import { playlistStorage, SearchIndexItem } from './lib/playlistStorage';
 import { XtreamCredentials, Category, Stream, Series, LiveStream, ContinueWatchingItem, AppDownloadItem } from './types';
 import axios from 'axios';
@@ -792,7 +792,7 @@ export default function App() {
       try {
         const parsed = JSON.parse(saved);
         if (parsed) {
-          if (parsed.host?.includes('lb-skip.vercel.app') || parsed.host?.includes('60fpssj-60fps10.hf.space') || parsed.host?.includes('4ksjpun-lbff.hf.space') || !parsed.host) {
+          if (!parsed.host || isSelfAppHost(parsed.host)) {
             parsed.host = 'https://4kott.online';
           }
           if (parsed.host && parsed.host.includes(':8443')) {
@@ -1312,7 +1312,7 @@ export default function App() {
   
   const getStreamingHost = () => {
     // 1. If active reseller has configured a custom server_url, prioritize it directly without forced ports
-    if (activeReseller?.server_url && activeReseller.server_url.trim() !== '' && activeReseller.server_url !== 'N/A') {
+    if (activeReseller?.server_url && activeReseller.server_url.trim() !== '' && activeReseller.server_url !== 'N/A' && !isSelfAppHost(activeReseller.server_url)) {
       let rUrl = activeReseller.server_url.trim();
       if (!rUrl.startsWith('http://') && !rUrl.startsWith('https://')) {
         rUrl = `https://${rUrl}`;
@@ -1321,7 +1321,7 @@ export default function App() {
     }
 
     // 2. If appSettings has a default server URL set globally by admin, prioritize it for instant live updates
-    if (appSettings.default_server_url && appSettings.default_server_url.trim() !== '' && appSettings.default_server_url !== 'N/A') {
+    if (appSettings.default_server_url && appSettings.default_server_url.trim() !== '' && appSettings.default_server_url !== 'N/A' && !isSelfAppHost(appSettings.default_server_url)) {
       let sUrl = appSettings.default_server_url.trim();
       if (!sUrl.startsWith('http://') && !sUrl.startsWith('https://')) {
         sUrl = `https://${sUrl}`;
@@ -1989,9 +1989,9 @@ export default function App() {
   // When an admin updates server URL or video proxy URL, this effect immediately updates
   // credentials, serverInfo, and window properties so current active users get the changes instantly.
   useEffect(() => {
-    const liveServer = (activeReseller?.server_url && activeReseller.server_url.trim() !== '' && activeReseller.server_url !== 'N/A')
+    const liveServer = (activeReseller?.server_url && activeReseller.server_url.trim() !== '' && activeReseller.server_url !== 'N/A' && !isSelfAppHost(activeReseller.server_url))
       ? activeReseller.server_url.trim()
-      : (appSettings.default_server_url && appSettings.default_server_url.trim() !== '' && appSettings.default_server_url !== 'N/A'
+      : (appSettings.default_server_url && appSettings.default_server_url.trim() !== '' && appSettings.default_server_url !== 'N/A' && !isSelfAppHost(appSettings.default_server_url)
           ? appSettings.default_server_url.trim()
           : 'https://4kott.online');
 
@@ -4139,80 +4139,85 @@ export default function App() {
     const password = ((formData.get('password') as string) || '').trim();
 
     const resellerServerUrl = activeReseller?.server_url?.trim();
-    const primaryHost = (resellerServerUrl && resellerServerUrl !== 'N/A')
+    const validResellerUrl = resellerServerUrl && resellerServerUrl !== 'N/A' && !isSelfAppHost(resellerServerUrl)
       ? (resellerServerUrl.startsWith('http') ? resellerServerUrl : `https://${resellerServerUrl}`)
-      : (creds.host || DEFAULT_CREDENTIALS.host);
+      : '';
+    const primaryHost = (validResellerUrl || (creds.host && !isSelfAppHost(creds.host) ? creds.host : '') || DEFAULT_CREDENTIALS.host)
+      .replace(/\/$/, '')
+      .replace(/:8443(?=[\/?#]|$)/g, '');
 
     let userCreds = { host: primaryHost, username, password };
 
+    const isValidAuth = (res: any) =>
+      Boolean(res && typeof res === 'object' && (Number(res.user_info?.auth) === 1 || res.user_info?.status === 'Active'));
+
+    const completeLogin = (loginCreds: XtreamCredentials, res: any) => {
+      setCreds(loginCreds);
+      if (res.user_info) setUserInfo(res.user_info);
+      if (res.server_info) {
+        setServerInfo(res.server_info);
+        localStorage.setItem('iptv_server_info', JSON.stringify(res.server_info));
+      }
+      setIsLoggedIn(true);
+      setShowLoginModal(false);
+      setSelectedItem(null);
+      localStorage.setItem('iptv_creds', JSON.stringify(loginCreds));
+      localStorage.setItem('iptv_logged_in', 'true');
+      trackUserActivity(username);
+      sessionStorage.setItem(`tracked_session_${username.toLowerCase()}`, 'true');
+    };
+
     try {
-      let response;
+      let response: any = null;
+      let primaryErr: any = null;
+
       try {
         response = await xtreamApi.login(userCreds);
-      } catch (err) {
-        if (primaryHost !== DEFAULT_CREDENTIALS.host) {
-          console.warn(`Primary reseller host ${primaryHost} failed, trying default host ${DEFAULT_CREDENTIALS.host}`);
-          userCreds.host = DEFAULT_CREDENTIALS.host;
-          const prevResellerUrl = (window as any).activeResellerServerUrl;
-          (window as any).activeResellerServerUrl = '';
-          try {
-            response = await xtreamApi.login(userCreds);
-          } finally {
-            (window as any).activeResellerServerUrl = prevResellerUrl;
+      } catch (err: any) {
+        primaryErr = err;
+      }
+
+      if (isValidAuth(response)) {
+        completeLogin(userCreds, response);
+        return;
+      }
+
+      // If primary host or global Firestore override failed/rejected, ALWAYS try canonical DEFAULT_CREDENTIALS.host directly bypassing global overrides
+      const globalOverrideHost = typeof window !== 'undefined'
+        ? ((window as any).activeServerUrl || (window as any).activeResellerServerUrl || (window as any).appSettingsDefaultServerUrl || '')
+        : '';
+      const shouldTryMasterFallback =
+        primaryHost !== DEFAULT_CREDENTIALS.host ||
+        (globalOverrideHost && globalOverrideHost.replace(/\/$/, '') !== DEFAULT_CREDENTIALS.host);
+
+      if (shouldTryMasterFallback) {
+        const fallbackCreds = { host: DEFAULT_CREDENTIALS.host, username, password };
+        try {
+          const fallbackRes = await xtreamApi.login(fallbackCreds, true);
+          if (isValidAuth(fallbackRes)) {
+            completeLogin(fallbackCreds, fallbackRes);
+            return;
           }
-        } else {
-          throw err;
+          if (fallbackRes && typeof fallbackRes === 'object' && fallbackRes.user_info) {
+            response = fallbackRes;
+            primaryErr = null;
+          }
+        } catch (fallbackErr: any) {
+          primaryErr = primaryErr || fallbackErr;
         }
       }
 
-      if (response && (response.user_info?.status === 'Active' || response.user_info?.auth === 1)) {
-        setCreds(userCreds);
-        if (response.user_info) setUserInfo(response.user_info);
-        if (response.server_info) {
-          setServerInfo(response.server_info);
-          localStorage.setItem('iptv_server_info', JSON.stringify(response.server_info));
-        }
-        setIsLoggedIn(true);
-        setShowLoginModal(false);
-        setSelectedItem(null);
-        localStorage.setItem('iptv_creds', JSON.stringify(userCreds));
-        localStorage.setItem('iptv_logged_in', 'true');
-        trackUserActivity(username);
-        sessionStorage.setItem(`tracked_session_${username.toLowerCase()}`, 'true');
-      } else {
-        if (primaryHost !== DEFAULT_CREDENTIALS.host) {
-          userCreds.host = DEFAULT_CREDENTIALS.host;
-          const prevResellerUrl = (window as any).activeResellerServerUrl;
-          (window as any).activeResellerServerUrl = '';
-          try {
-            const fallbackRes = await xtreamApi.login(userCreds);
-            if (fallbackRes && (fallbackRes.user_info?.status === 'Active' || fallbackRes.user_info?.auth === 1)) {
-              setCreds(userCreds);
-              if (fallbackRes.user_info) setUserInfo(fallbackRes.user_info);
-              if (fallbackRes.server_info) {
-                setServerInfo(fallbackRes.server_info);
-                localStorage.setItem('iptv_server_info', JSON.stringify(fallbackRes.server_info));
-              }
-              setIsLoggedIn(true);
-              setShowLoginModal(false);
-              setSelectedItem(null);
-              localStorage.setItem('iptv_creds', JSON.stringify(userCreds));
-              localStorage.setItem('iptv_logged_in', 'true');
-              trackUserActivity(username);
-              sessionStorage.setItem(`tracked_session_${username.toLowerCase()}`, 'true');
-              return;
-            }
-          } catch (fallbackErr) {
-            // ignore fallback error and fall through
-          } finally {
-            (window as any).activeResellerServerUrl = prevResellerUrl;
-          }
-        }
-        setLoginError('Your username or password is not valid. Click here to register new account');
+      if (primaryErr) {
+        throw primaryErr;
       }
+
+      setLoginError('Your username or password is not valid. Click here to register new account');
     } catch (error: any) {
       console.error('Login error:', error);
-      if (error.response?.status === 404 || error.response?.status === 401 || error.response?.status === 403) {
+      const errBodyStr = String(error?.response?.data || error?.message || '').toLowerCase();
+      if (error?.response?.status === 403 && errBodyStr.includes('banned')) {
+        setLoginError('Connection temporarily blocked by server firewall. Please check your internet or try again shortly.');
+      } else if (error?.response?.status === 404 || error?.response?.status === 401 || error?.response?.status === 403) {
         setLoginError('Your username or password is not valid. Click here to register new account');
       } else {
         setLoginError('Failed to connect to server. Please check your internet and credentials.');
