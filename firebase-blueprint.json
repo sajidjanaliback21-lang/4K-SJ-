@@ -61,9 +61,12 @@
         "available_for_resellers": { "type": "boolean" },
         "expires_at": { "type": "string", "description": "ISO timestamp when this movie expires and becomes hidden from users" },
         "duration_days": { "type": "string", "description": "Duration in days or preset before expiry" },
+        "release_at": { "type": "string", "description": "ISO timestamp when this upcoming movie unlocks for playback" },
+        "release_duration_hours": { "type": "string", "description": "Preset unlock delay in hours before playback is enabled" },
+        "featured_on_home": { "type": "boolean", "description": "Show this movie in the compact Free Spotlight section on the Home Page" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["name", "poster_url", "play_url"]
+      "required": ["name", "poster_url"]
     },
     "free_series": {
       "title": "Free Series",
@@ -83,9 +86,12 @@
         "available_for_resellers": { "type": "boolean" },
         "expires_at": { "type": "string", "description": "ISO timestamp when this series expires and becomes hidden from users" },
         "duration_days": { "type": "string", "description": "Duration in days or preset before expiry" },
+        "release_at": { "type": "string", "description": "ISO timestamp when this upcoming series unlocks for playback" },
+        "release_duration_hours": { "type": "string", "description": "Preset unlock delay in hours before playback is enabled" },
+        "featured_on_home": { "type": "boolean", "description": "Show this series in the compact Free Spotlight section on the Home Page" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["name", "poster_url", "play_url"]
+      "required": ["name", "poster_url"]
     },
     "live_events": {
       "title": "Live Events",
@@ -98,6 +104,7 @@
           "type": "array",
           "description": "An array of channels, each holding a custom name, play_url, and optional is_embed setting"
         },
+        "featured_on_home": { "type": "boolean", "description": "Show this live event in the compact Free Spotlight section on the Home Page" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "poster_url", "channels"]

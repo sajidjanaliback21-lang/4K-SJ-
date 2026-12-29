@@ -77,7 +77,7 @@ import AdminPanelModal from './components/AdminPanelModal';
 import IntroLoading from './components/IntroLoading';
 import DownloadAppsModal from './components/DownloadAppsModal';
 import FloatingDownloadSticker from './components/FloatingDownloadSticker';
-import { MediaCountdownBadge, calculateTimeRemaining } from './components/MediaCountdownBadge';
+import { MediaCountdownBadge, calculateTimeRemaining, isItemUpcoming } from './components/MediaCountdownBadge';
 import { db, auth } from './firebase';
 import { doc, onSnapshot, setDoc, getDoc, getDocFromServer, collection, addDoc, deleteDoc, query, orderBy, updateDoc, where, writeBatch, limit } from 'firebase/firestore';
 import { signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signInAnonymously } from 'firebase/auth';
@@ -1072,6 +1072,32 @@ export default function App() {
   const [isLiveEventsLoading, setIsLiveEventsLoading] = useState(true);
   const [editingLiveEventId, setEditingLiveEventId] = useState<string | null>(null);
 
+  // Smart tick to auto-unlock upcoming movies/series (and auto-hide expired ones) at the exact scheduled timestamp without 1s root polling
+  const [releaseTick, setReleaseTick] = useState(0);
+  const handleUpcomingComplete = useCallback(() => {
+    setReleaseTick((t) => t + 1);
+  }, []);
+
+  useEffect(() => {
+    const now = Date.now();
+    const upcomingTimestamps: number[] = [];
+    for (const item of [...freeMovies, ...freeSeries]) {
+      if (item?.release_at) {
+        const ts = new Date(item.release_at).getTime();
+        if (!isNaN(ts) && ts > now) upcomingTimestamps.push(ts);
+      }
+      if (item?.expires_at) {
+        const ts = new Date(item.expires_at).getTime();
+        if (!isNaN(ts) && ts > now) upcomingTimestamps.push(ts);
+      }
+    }
+    if (upcomingTimestamps.length === 0) return;
+    const nextTs = Math.min(...upcomingTimestamps);
+    const delay = Math.min(Math.max(nextTs - now + 250, 250), 2147483000);
+    const timer = setTimeout(() => setReleaseTick((t) => t + 1), delay);
+    return () => clearTimeout(timer);
+  }, [freeMovies, freeSeries, releaseTick]);
+
   // Helper to check if a media item's timer has expired
   const isItemExpired = (item: any) => {
     if (!item?.expires_at) return false;
@@ -1084,6 +1110,7 @@ export default function App() {
   };
 
   // Computed lists filtered for resellers and filtered out expired content (hidden automatically when timer hits zero)
+  // Upcoming items (release_at in the future) REMAIN visible so users can see the countdown!
   const displayedFreeMovies = freeMovies
     .filter((movie: any) => (!getResellerKey() || movie.available_for_resellers !== false) && !isItemExpired(movie));
   const displayedFreeSeries = freeSeries
@@ -1153,6 +1180,25 @@ export default function App() {
     whatsapp_channel_link: 'https://whatsapp.com/channel/0029Vb31L8R1CYoUoJAC8A28'
   });
   const [newAppSettings, setNewAppSettings] = useState(appSettings);
+
+  // Items explicitly pinned to the Home Page Free Section (Movies, Web Series, Live TV)
+  const homeFeaturedFreeItems: Array<{ kind: 'movie' | 'series' | 'live_event'; key: string; data: any }> = [
+    ...(appSettings.free_movies_enabled !== false
+      ? displayedFreeMovies
+          .filter((m: any) => m.featured_on_home === true)
+          .map((m: any) => ({ kind: 'movie' as const, key: `home_fm_${m.id}`, data: m }))
+      : []),
+    ...(appSettings.free_series_enabled !== false
+      ? displayedFreeSeries
+          .filter((s: any) => s.featured_on_home === true)
+          .map((s: any) => ({ kind: 'series' as const, key: `home_fs_${s.id}`, data: s }))
+      : []),
+    ...(appSettings.live_events_enabled !== false
+      ? displayedLiveEvents
+          .filter((e: any) => e.featured_on_home === true)
+          .map((e: any) => ({ kind: 'live_event' as const, key: `home_le_${e.id}`, data: e }))
+      : [])
+  ];
   const [isAntiPopupActive, setIsAntiPopupActive] = useState(() => {
     const saved = localStorage.getItem('anti_popup_enabled');
     return saved !== 'false';
@@ -6100,6 +6146,231 @@ export default function App() {
                   onClearAll={handleClearContinueWatching}
                 />
 
+                {/* Compact Mobile-Friendly Free Spotlight Section (Pinned Movies, Web Series & Live TV) */}
+                {homeFeaturedFreeItems.length > 0 && (
+                  <section className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#071520]/95 via-[#090d1a]/95 to-[#120b1f]/95 border border-emerald-400/25 p-3 sm:p-4 shadow-[0_10px_35px_rgba(0,0,0,0.45)]">
+                    <div className="absolute -top-14 -right-14 w-44 h-44 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
+                    <div className="absolute -bottom-14 -left-14 w-44 h-44 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
+
+                    {/* Compact Header Row */}
+                    <div className="relative flex items-center justify-between gap-2 mb-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('free');
+                          setActiveFreeTab('menu');
+                          setSearchQuery('');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="flex items-center gap-2 sm:gap-2.5 text-left group cursor-pointer min-w-0"
+                      >
+                        <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-emerald-500/25 to-cyan-500/25 border border-emerald-400/40 flex items-center justify-center shrink-0 shadow-[0_0_15px_rgba(16,185,129,0.25)]">
+                          <Gift size={16} className="text-emerald-300" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <h3 className="text-sm sm:text-base md:text-lg font-display font-black tracking-tight text-white group-hover:text-emerald-300 transition-colors truncate">
+                              Free Spotlight
+                            </h3>
+                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/35 text-[9px] font-black text-emerald-300 uppercase tracking-wider shrink-0">
+                              FREE
+                            </span>
+                          </div>
+                          <p className="text-[10px] sm:text-[11px] text-white/55 truncate">
+                            {homeFeaturedFreeItems.length === 1
+                              ? 'Available free right now — tap to watch'
+                              : `${homeFeaturedFreeItems.length} free picks available now`}
+                          </p>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('free');
+                          setActiveFreeTab('menu');
+                          setSearchQuery('');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-black font-black text-[10px] sm:text-xs uppercase tracking-wider shrink-0 shadow-[0_4px_16px_rgba(16,185,129,0.3)] transition-all active:scale-95 cursor-pointer"
+                      >
+                        <span>Free Zone</span>
+                        <ChevronRight size={13} />
+                      </button>
+                    </div>
+
+                    {/* Single Item Spotlight Layout (compact, balanced, never fills the whole screen) */}
+                    {homeFeaturedFreeItems.length === 1 ? (() => {
+                      const entry = homeFeaturedFreeItems[0];
+                      const item = entry.data;
+                      const upcoming = entry.kind !== 'live_event' && isItemUpcoming(item);
+                      const typeLabel = entry.kind === 'movie' ? 'Free Movie' : entry.kind === 'series' ? 'Free Series' : 'Free Live TV';
+                      const accentClasses =
+                        entry.kind === 'movie'
+                          ? 'text-cyan-300 bg-cyan-500/15 border-cyan-400/35'
+                          : entry.kind === 'series'
+                          ? 'text-purple-300 bg-purple-500/15 border-purple-400/35'
+                          : 'text-rose-300 bg-rose-500/15 border-rose-400/35';
+
+                      return (
+                        <motion.div
+                          initial={{ opacity: 0, y: 10 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          onClick={() => {
+                            if (entry.kind === 'movie') handleSelectFreeMovieWithPass(item);
+                            else if (entry.kind === 'series') handleSelectFreeSeriesWithPass(item);
+                            else {
+                              setSelectedLiveEvent(item);
+                              trackMediaPlayback(item, 'live_event', item.channels?.[0]?.name || 'Primary Feed');
+                            }
+                          }}
+                          className="relative flex items-center gap-3.5 sm:gap-4 p-2.5 sm:p-3 rounded-2xl bg-black/45 hover:bg-black/60 border border-white/10 hover:border-emerald-400/45 transition-all cursor-pointer group"
+                        >
+                          <div className="relative w-[78px] sm:w-[92px] aspect-[2/3] rounded-xl overflow-hidden shrink-0 border border-white/15 shadow-lg">
+                            <img
+                              src={item.poster_url || 'https://picsum.photos/seed/free/300/450'}
+                              alt={item.name}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                            />
+                            {entry.kind === 'live_event' && (
+                              <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600/95 text-[8px] font-black text-white uppercase tracking-wider shadow">
+                                <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                                LIVE
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex-1 min-w-0 space-y-1.5 sm:space-y-2">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[9px] font-black uppercase tracking-wider ${accentClasses}`}>
+                                {entry.kind === 'live_event' && <Radio size={10} />}
+                                {entry.kind === 'movie' && <Film size={10} />}
+                                {entry.kind === 'series' && <Tv size={10} />}
+                                {typeLabel}
+                              </span>
+                              {upcoming && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-500/20 border border-violet-400/40 text-[9px] font-black text-violet-200 uppercase">
+                                  <Lock size={9} /> Upcoming
+                                </span>
+                              )}
+                            </div>
+
+                            <h4 className="text-sm sm:text-base font-black text-white leading-snug line-clamp-2 group-hover:text-emerald-300 transition-colors">
+                              {item.name}
+                            </h4>
+
+                            {upcoming ? (
+                              <div className="pt-0.5">
+                                <MediaCountdownBadge expiresAt={item.release_at} mode="upcoming" size="sm" onComplete={handleUpcomingComplete} />
+                              </div>
+                            ) : item.expires_at ? (
+                              <div className="pt-0.5">
+                                <MediaCountdownBadge expiresAt={item.expires_at} size="sm" />
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-300">
+                                <Play size={12} className="fill-emerald-300" />
+                                <span>{entry.kind === 'live_event' ? 'Tap to watch live free' : 'Tap to open & watch free'}</span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className={`hidden sm:flex w-11 h-11 rounded-full items-center justify-center shrink-0 transition-transform group-hover:scale-110 ${upcoming ? 'bg-violet-600/90 text-white' : 'bg-emerald-500 text-black shadow-[0_0_20px_rgba(16,185,129,0.4)]'}`}>
+                            {upcoming ? <Clock size={18} /> : <Play size={18} className="fill-black ml-0.5" />}
+                          </div>
+                        </motion.div>
+                      );
+                    })() : (
+                      /* Multiple Items: Sleek Compact Horizontal Scroll Strip */
+                      <div className="relative flex gap-2.5 sm:gap-3.5 overflow-x-auto pb-1.5 no-scrollbar scroll-smooth snap-x">
+                        {homeFeaturedFreeItems.map((entry, idx) => {
+                          const item = entry.data;
+                          const upcoming = entry.kind !== 'live_event' && isItemUpcoming(item);
+                          const badgeStyle =
+                            entry.kind === 'movie'
+                              ? 'bg-cyan-500/85 text-black'
+                              : entry.kind === 'series'
+                              ? 'bg-purple-500/90 text-white'
+                              : 'bg-rose-600/95 text-white';
+                          const badgeText =
+                            entry.kind === 'movie' ? 'MOVIE' : entry.kind === 'series' ? 'SERIES' : 'LIVE';
+
+                          return (
+                            <motion.div
+                              key={entry.key}
+                              initial={{ opacity: 0, x: 24 }}
+                              animate={{ opacity: 1, x: 0 }}
+                              transition={{ delay: idx * 0.04 }}
+                              whileHover={{ y: -3, scale: 1.02 }}
+                              onClick={() => {
+                                if (entry.kind === 'movie') handleSelectFreeMovieWithPass(item);
+                                else if (entry.kind === 'series') handleSelectFreeSeriesWithPass(item);
+                                else {
+                                  setSelectedLiveEvent(item);
+                                  trackMediaPlayback(item, 'live_event', item.channels?.[0]?.name || 'Primary Feed');
+                                }
+                              }}
+                              className="w-[116px] sm:w-[134px] md:w-[148px] shrink-0 snap-start cursor-pointer group select-none"
+                            >
+                              <div className="aspect-[2/3] rounded-2xl overflow-hidden border border-white/15 group-hover:border-emerald-400/70 bg-black/50 relative shadow-lg transition-all duration-300">
+                                <img
+                                  src={item.poster_url || 'https://picsum.photos/seed/free/300/450'}
+                                  alt={item.name}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                                />
+
+                                {/* Top Right Type Badge */}
+                                <span className={`absolute top-2 right-2 z-20 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[7.5px] font-black uppercase tracking-wider shadow ${badgeStyle}`}>
+                                  {entry.kind === 'live_event' && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
+                                  {badgeText}
+                                </span>
+
+                                {/* Top Left Upcoming / Expiry Timer */}
+                                {upcoming ? (
+                                  <div className="absolute top-2 left-2 z-20 pointer-events-none">
+                                    <MediaCountdownBadge expiresAt={item.release_at} mode="upcoming" size="sm" onComplete={handleUpcomingComplete} />
+                                  </div>
+                                ) : entry.kind !== 'live_event' && item.expires_at ? (
+                                  <div className="absolute top-2 left-2 z-20 pointer-events-none">
+                                    <MediaCountdownBadge expiresAt={item.expires_at} size="sm" />
+                                  </div>
+                                ) : null}
+
+                                {/* Bottom Title Gradient */}
+                                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent pt-8 pb-2.5 px-2.5">
+                                  <h4 className="text-white font-black text-[11px] sm:text-xs leading-tight line-clamp-2 group-hover:text-emerald-300 transition-colors">
+                                    {item.name}
+                                  </h4>
+                                  <div className="mt-1">
+                                    {upcoming ? (
+                                      <span className="inline-flex items-center gap-0.5 text-[8px] font-black text-violet-300 uppercase tracking-wider">
+                                        <Lock size={8} /> Upcoming
+                                      </span>
+                                    ) : (
+                                      <span className="text-[8px] font-black text-emerald-300 uppercase tracking-wider">
+                                        Free Now
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Hover Play / Clock Overlay */}
+                                <div className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                                  <div className={`w-10 h-10 rounded-full flex items-center justify-center shadow-xl ${upcoming ? 'bg-violet-600 text-white' : 'bg-emerald-400 text-black'}`}>
+                                    {upcoming ? <Clock size={18} /> : <Play size={18} className="fill-black ml-0.5" />}
+                                  </div>
+                                </div>
+                              </div>
+                            </motion.div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                )}
+
                 {/* 1. Trending Movies Section */}
                 <section className="space-y-4">
                   <div className="flex items-center justify-between px-2 flex-wrap gap-3">
@@ -7355,21 +7626,35 @@ export default function App() {
                                 ) : null;
                               })()}
 
-                              {/* Live Availability Luxury Digital Countdown (Top Left) */}
-                              {movie.expires_at && (
+                              {/* Live Upcoming / Expiry Digital Countdown (Top Left) */}
+                              {isItemUpcoming(movie) ? (
+                                <div className="absolute top-2.5 left-2.5 z-20 pointer-events-none">
+                                  <MediaCountdownBadge expiresAt={movie.release_at} mode="upcoming" size="sm" onComplete={handleUpcomingComplete} />
+                                </div>
+                              ) : movie.expires_at ? (
                                 <div className="absolute top-2.5 left-2.5 z-20 pointer-events-none">
                                   <MediaCountdownBadge expiresAt={movie.expires_at} size="sm" />
                                 </div>
-                              )}
+                              ) : null}
                               <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent flex flex-col justify-end p-5">
                                 <h4 className="text-white font-black text-xs sm:text-sm italic tracking-tighter line-clamp-2 uppercase leading-tight mb-2 group-hover:text-cyan-400 transition-colors">{movie.name}</h4>
-                                <div className="flex items-center gap-2">
-                                  <span className="px-2 py-0.5 bg-cyan-500/20 border border-cyan-500/40 rounded-lg text-[8px] font-black text-cyan-400 uppercase tracking-widest">FREE</span>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  {isItemUpcoming(movie) ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-violet-500/25 border border-violet-400/50 rounded-lg text-[8px] font-black text-violet-200 uppercase tracking-widest">
+                                      <Lock size={9} /> UPCOMING
+                                    </span>
+                                  ) : (
+                                    <span className="px-2 py-0.5 bg-cyan-500/20 border border-cyan-500/40 rounded-lg text-[8px] font-black text-cyan-400 uppercase tracking-widest">FREE</span>
+                                  )}
                                 </div>
                               </div>
-                              <div className="absolute inset-0 bg-cyan-500/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-[2px]">
-                                <div className="w-14 h-14 rounded-full bg-cyan-500 flex items-center justify-center shadow-[0_0_30px_rgba(6,182,212,0.6)] scale-0 group-hover:scale-100 transition-transform duration-500">
-                                  <Play size={28} className="text-white fill-white ml-1" />
+                              <div className={`absolute inset-0 ${isItemUpcoming(movie) ? 'bg-violet-500/15' : 'bg-cyan-500/10'} opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-[2px]`}>
+                                <div className={`w-14 h-14 rounded-full ${isItemUpcoming(movie) ? 'bg-violet-600 shadow-[0_0_30px_rgba(139,92,246,0.7)]' : 'bg-cyan-500 shadow-[0_0_30px_rgba(6,182,212,0.6)]'} flex items-center justify-center scale-0 group-hover:scale-100 transition-transform duration-500`}>
+                                  {isItemUpcoming(movie) ? (
+                                    <Clock size={26} className="text-white" />
+                                  ) : (
+                                    <Play size={28} className="text-white fill-white ml-1" />
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -7421,21 +7706,35 @@ export default function App() {
                                 ) : null;
                               })()}
 
-                              {/* Live Availability Luxury Digital Countdown (Top Left) */}
-                              {series.expires_at && (
+                              {/* Live Upcoming / Expiry Digital Countdown (Top Left) */}
+                              {isItemUpcoming(series) ? (
+                                <div className="absolute top-2.5 left-2.5 z-20 pointer-events-none">
+                                  <MediaCountdownBadge expiresAt={series.release_at} mode="upcoming" size="sm" onComplete={handleUpcomingComplete} />
+                                </div>
+                              ) : series.expires_at ? (
                                 <div className="absolute top-2.5 left-2.5 z-20 pointer-events-none">
                                   <MediaCountdownBadge expiresAt={series.expires_at} size="sm" />
                                 </div>
-                              )}
+                              ) : null}
                               <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent flex flex-col justify-end p-5">
                                 <h4 className="text-white font-black text-xs sm:text-sm italic tracking-tighter line-clamp-2 uppercase leading-tight mb-2 group-hover:text-purple-400 transition-colors">{series.name}</h4>
-                                <div className="flex items-center gap-2">
-                                  <span className="px-2 py-0.5 bg-purple-500/20 border border-purple-500/40 rounded-lg text-[8px] font-black text-purple-400 uppercase tracking-widest">FREE</span>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  {isItemUpcoming(series) ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-violet-500/25 border border-violet-400/50 rounded-lg text-[8px] font-black text-violet-200 uppercase tracking-widest">
+                                      <Lock size={9} /> UPCOMING
+                                    </span>
+                                  ) : (
+                                    <span className="px-2 py-0.5 bg-purple-500/20 border border-purple-500/40 rounded-lg text-[8px] font-black text-purple-400 uppercase tracking-widest">FREE</span>
+                                  )}
                                 </div>
                               </div>
-                              <div className="absolute inset-0 bg-purple-500/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-[2px]">
-                                <div className="w-14 h-14 rounded-full bg-purple-500 flex items-center justify-center shadow-[0_0_30px_rgba(168,85,247,0.6)] scale-0 group-hover:scale-100 transition-transform duration-500">
-                                  <Play size={28} className="text-white fill-white ml-1" />
+                              <div className={`absolute inset-0 ${isItemUpcoming(series) ? 'bg-violet-500/15' : 'bg-purple-500/10'} opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-[2px]`}>
+                                <div className={`w-14 h-14 rounded-full ${isItemUpcoming(series) ? 'bg-violet-600 shadow-[0_0_30px_rgba(139,92,246,0.7)]' : 'bg-purple-500 shadow-[0_0_30px_rgba(168,85,247,0.6)]'} flex items-center justify-center scale-0 group-hover:scale-100 transition-transform duration-500`}>
+                                  {isItemUpcoming(series) ? (
+                                    <Clock size={26} className="text-white" />
+                                  ) : (
+                                    <Play size={28} className="text-white fill-white ml-1" />
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -10496,7 +10795,28 @@ export default function App() {
                   {tmdbDetails?.plot || `Enjoy high-quality streaming of this title. Experience the best in entertainment with ${currentBrandName} free service.`}
                 </p>
 
-                {/* Free Action Buttons */}
+                {/* Free Action Buttons (Locked with Live Countdown when Upcoming) */}
+                {isItemUpcoming(selectedFreeMovie) ? (
+                  <div className="flex flex-col gap-3 pt-2">
+                    <MediaCountdownBadge
+                      expiresAt={selectedFreeMovie.release_at}
+                      mode="upcoming"
+                      size="lg"
+                      onComplete={handleUpcomingComplete}
+                    />
+                    <div className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-violet-500/10 border border-violet-400/25 text-violet-200 text-[11px] sm:text-xs font-semibold text-center">
+                      <Clock size={14} className="text-violet-300 shrink-0" />
+                      <span>Yeh movie timer khatam hote hi automatic unlock ho jayegi — tab aap isay watch aur download kar sakte hain.</span>
+                    </div>
+                  </div>
+                ) : !selectedFreeMovie.play_url ? (
+                  <div className="flex flex-col gap-3 pt-2">
+                    <div className="flex items-center justify-center gap-2 px-4 py-4 rounded-xl bg-white/5 border border-dashed border-white/15 text-white/60 text-xs sm:text-sm font-bold text-center">
+                      <Clock size={16} className="text-cyan-400 shrink-0" />
+                      <span>Streaming link jald hi add kiya jayega. Thori der baad dobara check karein!</span>
+                    </div>
+                  </div>
+                ) : (
                 <div className="flex flex-col gap-3 pt-2">
                   <button 
                     onClick={() => {
@@ -10559,6 +10879,7 @@ export default function App() {
                     )}
                   </div>
                 </div>
+                )}
 
               </div>
             </motion.div>
@@ -11227,8 +11548,29 @@ export default function App() {
                   {tmdbDetails?.plot || `Enjoy high-quality streaming of this title. Experience the best in entertainment with ${currentBrandName} free service.`}
                 </p>
 
-                {/* Free Series Actions & Playlist Selector */}
-                {!(isM3uLoading || freeSeriesEpisodesMap || (selectedFreeSeries.episodes && selectedFreeSeries.episodes.length > 0)) ? (
+                {/* Free Series Actions & Playlist Selector (Locked with Live Countdown when Upcoming) */}
+                {isItemUpcoming(selectedFreeSeries) ? (
+                  <div className="flex flex-col gap-3 pt-2">
+                    <MediaCountdownBadge
+                      expiresAt={selectedFreeSeries.release_at}
+                      mode="upcoming"
+                      size="lg"
+                      onComplete={handleUpcomingComplete}
+                    />
+                    <div className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-violet-500/10 border border-violet-400/25 text-violet-200 text-[11px] sm:text-xs font-semibold text-center">
+                      <Clock size={14} className="text-violet-300 shrink-0" />
+                      <span>Yeh web series timer khatam hote hi automatic unlock ho jayegi — tab aap tamam episodes dekh sakte hain.</span>
+                    </div>
+                  </div>
+                ) : !(isM3uLoading || freeSeriesEpisodesMap || (selectedFreeSeries.episodes && selectedFreeSeries.episodes.length > 0)) ? (
+                  !selectedFreeSeries.play_url ? (
+                    <div className="flex flex-col gap-3 pt-2">
+                      <div className="flex items-center justify-center gap-2 px-4 py-4 rounded-xl bg-white/5 border border-dashed border-white/15 text-white/60 text-xs sm:text-sm font-bold text-center">
+                        <Clock size={16} className="text-purple-400 shrink-0" />
+                        <span>Episodes / streaming link jald hi add kiye jayenge. Thori der baad dobara check karein!</span>
+                      </div>
+                    </div>
+                  ) : (
                   <div className="flex flex-col gap-3 pt-2">
                     <button 
                       onClick={() => {
@@ -11267,6 +11609,7 @@ export default function App() {
                       </a>
                     </div>
                   </div>
+                  )
                 ) : (
                   /* Playlist episodes rendered beautifully inside the modal matching the mock */
                   <div className="space-y-4 md:space-y-6 pt-1 md:pt-2">

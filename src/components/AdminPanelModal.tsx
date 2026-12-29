@@ -5,7 +5,7 @@ import {
   Save, RefreshCw, Upload, Check, Copy, ExternalLink, Shield, Sparkles, Key, 
   Layers, Globe, CheckCircle2, AlertCircle, Search, Eye, Download, Smartphone, Flame, Loader2,
   BarChart3, Activity, TrendingUp, Calendar, Clock, ArrowUpRight, UserCheck, History, Play, Filter,
-  CheckCircle, ChevronDown, ChevronUp, Zap, Database, Clapperboard, Laptop, Monitor
+  CheckCircle, ChevronDown, ChevronUp, Zap, Database, Clapperboard, Laptop, Monitor, Lock
 } from 'lucide-react';
 import { doc, setDoc, addDoc, updateDoc, deleteDoc, collection } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -125,7 +125,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     password: '',
     available_for_resellers: true,
     expires_at: '',
-    duration_days: 'none' // 'none', '1', '2', '3', '4', '7', '14', '30', 'custom'
+    duration_days: 'none', // 'none', '1', '2', '3', '4', '7', '14', '30', 'custom'
+    release_at: '',
+    release_duration_hours: 'none', // 'none', '0.5', '1', '2', '3', '5', '6', '12', '24', '48', '72', '168', 'custom'
+    featured_on_home: false
   });
   const [isFetchingMovieTmdb, setIsFetchingMovieTmdb] = useState(false);
   const [movieSearchQuery, setMovieSearchQuery] = useState('');
@@ -148,6 +151,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     available_for_resellers: true,
     expires_at: '',
     duration_days: 'none',
+    release_at: '',
+    release_duration_hours: 'none',
+    featured_on_home: false,
     episodes: [] as Array<{ id: string; season: string; episode_num: string; title: string; play_url: string; download_url?: string }>
   });
   const [isFetchingSeriesTmdb, setIsFetchingSeriesTmdb] = useState(false);
@@ -480,10 +486,27 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     }
   };
 
+  // Convert ISO timestamp to local YYYY-MM-DDTHH:mm string for <input type="datetime-local">
+  const toLocalDateTimeInput = (isoOrLocal?: string): string => {
+    if (!isoOrLocal) return '';
+    try {
+      const d = new Date(isoOrLocal);
+      if (isNaN(d.getTime())) return '';
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    } catch {
+      return '';
+    }
+  };
+
   // Add / Edit Movie
   const handleSaveMovie = async () => {
-    if (!movieForm.name || !movieForm.poster_url || !movieForm.play_url) {
-      alert('Please fill Name, Poster URL, and Play URL.');
+    const hasUpcomingTimer =
+      (movieForm.release_duration_hours && movieForm.release_duration_hours !== 'none') ||
+      Boolean(movieForm.release_at);
+
+    if (!movieForm.name || !movieForm.poster_url || (!movieForm.play_url && !hasUpcomingTimer)) {
+      alert('Please fill Name, Poster URL, and Play URL (Play URL can be left empty if an Upcoming Timer is set).');
       return;
     }
     try {
@@ -499,9 +522,21 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         finalExpiresAt = '';
       }
 
+      let finalReleaseAt = movieForm.release_at || '';
+      if (movieForm.release_duration_hours && movieForm.release_duration_hours !== 'none' && movieForm.release_duration_hours !== 'custom') {
+        const hrs = parseFloat(movieForm.release_duration_hours);
+        if (!isNaN(hrs) && hrs > 0) {
+          finalReleaseAt = new Date(Date.now() + hrs * 60 * 60 * 1000).toISOString();
+        }
+      } else if (movieForm.release_duration_hours === 'none') {
+        finalReleaseAt = '';
+      }
+
       const moviePayload = {
         ...movieForm,
-        expires_at: finalExpiresAt
+        expires_at: finalExpiresAt,
+        release_at: finalReleaseAt,
+        featured_on_home: !!movieForm.featured_on_home
       };
 
       if (editingMovieId) {
@@ -530,7 +565,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         password: '',
         available_for_resellers: true,
         expires_at: '',
-        duration_days: 'none'
+        duration_days: 'none',
+        release_at: '',
+        release_duration_hours: 'none',
+        featured_on_home: false
       });
       alert(editingMovieId ? 'Movie updated!' : 'Movie added!');
     } catch (err: any) {
@@ -541,6 +579,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const handleEditMovieClick = (movie: any) => {
     setEditingMovieId(movie.id);
     let durationSetting = movie.duration_days || (movie.expires_at ? 'custom' : 'none');
+    let releaseDurationSetting = movie.release_at ? 'custom' : (movie.release_duration_hours || 'none');
     setMovieForm({
       tmdb_id: movie.tmdb_id || '',
       name: movie.name || '',
@@ -555,7 +594,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       password: movie.password || '',
       available_for_resellers: movie.available_for_resellers !== false,
       expires_at: movie.expires_at || '',
-      duration_days: durationSetting
+      duration_days: durationSetting,
+      release_at: movie.release_at || '',
+      release_duration_hours: releaseDurationSetting,
+      featured_on_home: !!movie.featured_on_home
     });
   };
 
@@ -616,8 +658,12 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
   const handleSaveSeries = async () => {
     const hasManualEpisodes = seriesForm.episodes && seriesForm.episodes.length > 0;
-    if (!seriesForm.name || !seriesForm.poster_url || (!seriesForm.play_url && !seriesForm.playlist_url && !hasManualEpisodes)) {
-      alert('Please fill Name, Poster URL, and either Streaming Link, Playlist M3U URL, or at least 1 Manual Episode');
+    const hasUpcomingTimer =
+      (seriesForm.release_duration_hours && seriesForm.release_duration_hours !== 'none') ||
+      Boolean(seriesForm.release_at);
+
+    if (!seriesForm.name || !seriesForm.poster_url || (!seriesForm.play_url && !seriesForm.playlist_url && !hasManualEpisodes && !hasUpcomingTimer)) {
+      alert('Please fill Name, Poster URL, and either Streaming Link, Playlist M3U URL, 1 Manual Episode, or set an Upcoming Timer');
       return;
     }
     try {
@@ -633,9 +679,21 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         finalExpiresAt = '';
       }
 
+      let finalReleaseAt = seriesForm.release_at || '';
+      if (seriesForm.release_duration_hours && seriesForm.release_duration_hours !== 'none' && seriesForm.release_duration_hours !== 'custom') {
+        const hrs = parseFloat(seriesForm.release_duration_hours);
+        if (!isNaN(hrs) && hrs > 0) {
+          finalReleaseAt = new Date(Date.now() + hrs * 60 * 60 * 1000).toISOString();
+        }
+      } else if (seriesForm.release_duration_hours === 'none') {
+        finalReleaseAt = '';
+      }
+
       const finalSeries = {
         ...seriesForm,
         expires_at: finalExpiresAt,
+        release_at: finalReleaseAt,
+        featured_on_home: !!seriesForm.featured_on_home,
         episodes: (seriesForm.playlist_url && seriesForm.playlist_url.trim() !== '') ? [] : seriesForm.episodes
       };
       if (editingSeriesId) {
@@ -666,6 +724,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         available_for_resellers: true,
         expires_at: '',
         duration_days: 'none',
+        release_at: '',
+        release_duration_hours: 'none',
+        featured_on_home: false,
         episodes: []
       });
       alert(editingSeriesId ? 'Series updated!' : 'Series added!');
@@ -677,6 +738,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const handleEditSeriesClick = (series: any) => {
     setEditingSeriesId(series.id);
     let durationSetting = series.duration_days || (series.expires_at ? 'custom' : 'none');
+    let releaseDurationSetting = series.release_at ? 'custom' : (series.release_duration_hours || 'none');
     setSeriesForm({
       tmdb_id: series.tmdb_id || '',
       name: series.name || '',
@@ -693,6 +755,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       available_for_resellers: series.available_for_resellers !== false,
       expires_at: series.expires_at || '',
       duration_days: durationSetting,
+      release_at: series.release_at || '',
+      release_duration_hours: releaseDurationSetting,
+      featured_on_home: !!series.featured_on_home,
       episodes: Array.isArray(series.episodes) ? series.episodes : []
     });
   };
@@ -2076,7 +2141,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           password: '',
                           available_for_resellers: true,
                           expires_at: '',
-                          duration_days: 'none'
+                          duration_days: 'none',
+                          release_at: '',
+                          release_duration_hours: 'none',
+                          featured_on_home: false
                         });
                       }}
                       className="text-xs text-rose-400 hover:underline font-bold"
@@ -2232,6 +2300,82 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   )}
                 </div>
 
+                {/* Upcoming Release Timer Controls (Show Now, Unlock Later) */}
+                <div className="p-3.5 rounded-xl bg-gradient-to-r from-violet-500/10 via-indigo-500/10 to-emerald-500/10 border border-violet-400/35 space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <span className="text-xs font-black uppercase text-violet-300 flex items-center gap-1.5 tracking-wider">
+                      <Lock size={14} className="text-violet-400" />
+                      <span>Upcoming Release Timer (Watch After X Hours)</span>
+                    </span>
+                    <span className="text-[10px] text-white/55">
+                      Movie users ko show hogi, lekin timer khatam hone ke baad play hogi
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 items-end">
+                    <div className="md:col-span-2">
+                      <label className="text-[10px] font-bold text-white/80 uppercase">Preset Unlock Delay (Hours Timer)</label>
+                      <select
+                        value={movieForm.release_duration_hours}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          let rel = movieForm.release_at;
+                          if (val !== 'none' && val !== 'custom') {
+                            const h = parseFloat(val);
+                            if (!isNaN(h) && h > 0) {
+                              rel = new Date(Date.now() + h * 60 * 60 * 1000).toISOString();
+                            }
+                          } else if (val === 'none') {
+                            rel = '';
+                          }
+                          setMovieForm({ ...movieForm, release_duration_hours: val, release_at: rel });
+                        }}
+                        className="w-full mt-1 px-3 py-2 bg-black/60 border border-violet-400/30 rounded-xl text-xs text-white focus:border-violet-400 outline-none cursor-pointer"
+                      >
+                        <option value="none">Instant Play (No Wait / Abhi Dekh Sakte Hain)</option>
+                        <option value="0.5">30 Minutes (Aadha Ghanta)</option>
+                        <option value="1">1 Hour (1 Ghanta)</option>
+                        <option value="2">2 Hours (2 Ghante)</option>
+                        <option value="3">3 Hours (3 Ghante)</option>
+                        <option value="5">5 Hours (5 Ghante)</option>
+                        <option value="6">6 Hours (6 Ghante)</option>
+                        <option value="12">12 Hours (12 Ghante)</option>
+                        <option value="24">24 Hours (1 Day / 1 Din)</option>
+                        <option value="48">48 Hours (2 Days / 2 Din)</option>
+                        <option value="72">72 Hours (3 Days / 3 Din)</option>
+                        <option value="168">7 Days (1 Week / 1 Hafta)</option>
+                        <option value="custom">Custom Date & Time (Apni marzi ka waqt)</option>
+                      </select>
+                    </div>
+
+                    <div className="md:col-span-2">
+                      <label className="text-[10px] font-bold text-white/80 uppercase">Exact Release / Unlock Date & Time</label>
+                      <input
+                        type="datetime-local"
+                        value={toLocalDateTimeInput(movieForm.release_at)}
+                        onChange={(e) => {
+                          setMovieForm({
+                            ...movieForm,
+                            release_at: e.target.value ? new Date(e.target.value).toISOString() : '',
+                            release_duration_hours: e.target.value ? 'custom' : 'none'
+                          });
+                        }}
+                        className="w-full mt-1 px-3 py-2 bg-black/60 border border-violet-400/30 rounded-xl text-xs text-white focus:border-violet-400 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {movieForm.release_at && (
+                    <div className="flex items-center gap-2 text-[11px] text-violet-200 bg-violet-500/10 px-3 py-1.5 rounded-lg border border-violet-400/25">
+                      <Sparkles size={12} className="text-violet-300 shrink-0" />
+                      <span>
+                        Movie users ko show hogi aur play karne ke liye unlock hogi on:{' '}
+                        <strong className="text-white font-mono">{new Date(movieForm.release_at).toLocaleString()}</strong>
+                      </span>
+                    </div>
+                  )}
+                </div>
+
                 {/* Checkbox Options */}
                 <div className="flex flex-wrap gap-4 pt-1">
                   <label className="flex items-center gap-2 text-xs text-white/75 cursor-pointer hover:text-white">
@@ -2269,6 +2413,23 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       className="w-3.5 h-3.5 rounded accent-cyan-500"
                     />
                     <span>Available to Resellers</span>
+                  </label>
+                </div>
+
+                {/* Add to Home Page (Free Section) Toggle */}
+                <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-gradient-to-r from-emerald-950/45 via-slate-900/60 to-amber-950/30 border border-emerald-500/25">
+                  <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={!!movieForm.featured_on_home}
+                      onChange={(e) => setMovieForm({ ...movieForm, featured_on_home: e.target.checked })}
+                      className="w-4 h-4 accent-emerald-400 rounded"
+                    />
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <Sparkles size={14} className="text-amber-400" />
+                      <span className="text-xs font-bold text-white">Add to Home Page (Show in Free Section)</span>
+                      <span className="text-[10px] text-emerald-300/80 font-medium">— Home screen par ye movie directly nazar aayegi</span>
+                    </div>
                   </label>
                 </div>
 
@@ -2320,6 +2481,12 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             {(m.is_embed || m.is_webpage) && <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[9px] font-bold">{m.is_webpage ? 'EMBED / WEBPAGE' : 'EMBED'}</span>}
                             {m.password && <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold">LOCK</span>}
                             {m.available_for_resellers !== false && <span className="text-emerald-400">Reseller OK</span>}
+                            {m.release_at && new Date(m.release_at).getTime() > Date.now() && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-violet-500/20 text-violet-300 border border-violet-400/35">
+                                <Lock size={10} />
+                                Upcoming: {new Date(m.release_at).toLocaleString()}
+                              </span>
+                            )}
                             {m.expires_at ? (
                               (() => {
                                 const isExp = new Date(m.expires_at).getTime() <= Date.now();
@@ -2368,21 +2535,45 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             );
                           })()}
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-col items-end gap-2 shrink-0">
                           <button
-                            onClick={() => handleEditMovieClick(m)}
-                            className="p-1.5 rounded-lg bg-white/5 hover:bg-cyan-500/20 text-white/70 hover:text-cyan-400 cursor-pointer"
-                            title="Edit Movie"
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              try {
+                                await updateDoc(doc(db, 'free_movies', m.id), {
+                                  featured_on_home: !m.featured_on_home
+                                });
+                              } catch (err: any) {
+                                alert('Failed to update home status: ' + err.message);
+                              }
+                            }}
+                            className={`px-2 py-1 rounded-lg text-[9.5px] font-black uppercase tracking-wider flex items-center gap-1 transition-all cursor-pointer ${
+                              m.featured_on_home
+                                ? 'bg-gradient-to-r from-emerald-500 to-cyan-500 text-black shadow-[0_0_12px_rgba(16,185,129,0.45)] border border-emerald-300'
+                                : 'bg-white/5 hover:bg-white/10 text-white/55 hover:text-white border border-white/10'
+                            }`}
+                            title={m.featured_on_home ? 'Shown on Home Page Free Section (Click to Remove)' : 'Click to Add this movie to Home Page Free Section'}
                           >
-                            <Edit2 size={13} />
+                            <Sparkles size={10} className={m.featured_on_home ? 'text-black' : 'text-white/40'} />
+                            <span>{m.featured_on_home ? 'ON HOME' : 'Add to Home'}</span>
                           </button>
-                          <button
-                            onClick={() => handleDeleteMovieClick(m.id)}
-                            className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-white/70 hover:text-rose-400 cursor-pointer"
-                            title="Delete Movie"
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => handleEditMovieClick(m)}
+                              className="p-1.5 rounded-lg bg-white/5 hover:bg-cyan-500/20 text-white/70 hover:text-cyan-400 cursor-pointer"
+                              title="Edit Movie"
+                            >
+                              <Edit2 size={13} />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteMovieClick(m.id)}
+                              className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-white/70 hover:text-rose-400 cursor-pointer"
+                              title="Delete Movie"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -2421,6 +2612,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           available_for_resellers: true,
                           expires_at: '',
                           duration_days: 'none',
+                          release_at: '',
+                          release_duration_hours: 'none',
+                          featured_on_home: false,
                           episodes: []
                         });
                       }}
@@ -2577,6 +2771,82 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   )}
                 </div>
 
+                {/* Upcoming Release Timer Controls for Series (Show Now, Unlock Later) */}
+                <div className="p-3.5 rounded-xl bg-gradient-to-r from-violet-500/10 via-indigo-500/10 to-emerald-500/10 border border-violet-400/35 space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <span className="text-xs font-black uppercase text-violet-300 flex items-center gap-1.5 tracking-wider">
+                      <Lock size={14} className="text-violet-400" />
+                      <span>Upcoming Release Timer (Watch After X Hours)</span>
+                    </span>
+                    <span className="text-[10px] text-white/55">
+                      Series users ko show hogi, lekin timer khatam hone ke baad play hogi
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 items-end">
+                    <div className="md:col-span-2">
+                      <label className="text-[10px] font-bold text-white/80 uppercase">Preset Unlock Delay (Hours Timer)</label>
+                      <select
+                        value={seriesForm.release_duration_hours}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          let rel = seriesForm.release_at;
+                          if (val !== 'none' && val !== 'custom') {
+                            const h = parseFloat(val);
+                            if (!isNaN(h) && h > 0) {
+                              rel = new Date(Date.now() + h * 60 * 60 * 1000).toISOString();
+                            }
+                          } else if (val === 'none') {
+                            rel = '';
+                          }
+                          setSeriesForm({ ...seriesForm, release_duration_hours: val, release_at: rel });
+                        }}
+                        className="w-full mt-1 px-3 py-2 bg-black/60 border border-violet-400/30 rounded-xl text-xs text-white focus:border-violet-400 outline-none cursor-pointer"
+                      >
+                        <option value="none">Instant Play (No Wait / Abhi Dekh Sakte Hain)</option>
+                        <option value="0.5">30 Minutes (Aadha Ghanta)</option>
+                        <option value="1">1 Hour (1 Ghanta)</option>
+                        <option value="2">2 Hours (2 Ghante)</option>
+                        <option value="3">3 Hours (3 Ghante)</option>
+                        <option value="5">5 Hours (5 Ghante)</option>
+                        <option value="6">6 Hours (6 Ghante)</option>
+                        <option value="12">12 Hours (12 Ghante)</option>
+                        <option value="24">24 Hours (1 Day / 1 Din)</option>
+                        <option value="48">48 Hours (2 Days / 2 Din)</option>
+                        <option value="72">72 Hours (3 Days / 3 Din)</option>
+                        <option value="168">7 Days (1 Week / 1 Hafta)</option>
+                        <option value="custom">Custom Date & Time (Apni marzi ka waqt)</option>
+                      </select>
+                    </div>
+
+                    <div className="md:col-span-2">
+                      <label className="text-[10px] font-bold text-white/80 uppercase">Exact Release / Unlock Date & Time</label>
+                      <input
+                        type="datetime-local"
+                        value={toLocalDateTimeInput(seriesForm.release_at)}
+                        onChange={(e) => {
+                          setSeriesForm({
+                            ...seriesForm,
+                            release_at: e.target.value ? new Date(e.target.value).toISOString() : '',
+                            release_duration_hours: e.target.value ? 'custom' : 'none'
+                          });
+                        }}
+                        className="w-full mt-1 px-3 py-2 bg-black/60 border border-violet-400/30 rounded-xl text-xs text-white focus:border-violet-400 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {seriesForm.release_at && (
+                    <div className="flex items-center gap-2 text-[11px] text-violet-200 bg-violet-500/10 px-3 py-1.5 rounded-lg border border-violet-400/25">
+                      <Sparkles size={12} className="text-violet-300 shrink-0" />
+                      <span>
+                        Series users ko show hogi aur play karne ke liye unlock hogi on:{' '}
+                        <strong className="text-white font-mono">{new Date(seriesForm.release_at).toLocaleString()}</strong>
+                      </span>
+                    </div>
+                  )}
+                </div>
+
                 {/* Manual Episode Builder */}
                 <div className="p-4 rounded-xl bg-black/50 border border-white/10 space-y-3">
                   <h4 className="text-xs font-black uppercase tracking-wider text-purple-300 flex items-center justify-between">
@@ -2687,6 +2957,23 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   </label>
                 </div>
 
+                {/* Add to Home Page (Free Section) Toggle */}
+                <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-gradient-to-r from-purple-950/45 via-slate-900/60 to-emerald-950/30 border border-purple-400/25">
+                  <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={!!seriesForm.featured_on_home}
+                      onChange={(e) => setSeriesForm({ ...seriesForm, featured_on_home: e.target.checked })}
+                      className="w-4 h-4 accent-purple-400 rounded"
+                    />
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <Sparkles size={14} className="text-amber-400" />
+                      <span className="text-xs font-bold text-white">Add to Home Page (Show in Free Section)</span>
+                      <span className="text-[10px] text-purple-200/80 font-medium">— Home screen par ye web series directly nazar aayegi</span>
+                    </div>
+                  </label>
+                </div>
+
                 <div className="flex justify-end pt-2">
                   <button
                     onClick={handleSaveSeries}
@@ -2736,6 +3023,12 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             {s.episodes?.length > 0 && <span className="text-purple-400 font-bold">{s.episodes.length} Episodes</span>}
                             {s.playlist_url && <span className="text-cyan-400 font-bold">M3U Playlist</span>}
                             {s.password && <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold">LOCK</span>}
+                            {s.release_at && new Date(s.release_at).getTime() > Date.now() && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-violet-500/20 text-violet-300 border border-violet-400/35">
+                                <Lock size={10} />
+                                Upcoming: {new Date(s.release_at).toLocaleString()}
+                              </span>
+                            )}
                             {s.expires_at ? (
                               (() => {
                                 const isExp = new Date(s.expires_at).getTime() <= Date.now();
@@ -2784,21 +3077,45 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             );
                           })()}
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-col items-end gap-2 shrink-0">
                           <button
-                            onClick={() => handleEditSeriesClick(s)}
-                            className="p-1.5 rounded-lg bg-white/5 hover:bg-purple-500/20 text-white/70 hover:text-purple-400 cursor-pointer"
-                            title="Edit Series"
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              try {
+                                await updateDoc(doc(db, 'free_series', s.id), {
+                                  featured_on_home: !s.featured_on_home
+                                });
+                              } catch (err: any) {
+                                alert('Failed to update home status: ' + err.message);
+                              }
+                            }}
+                            className={`px-2 py-1 rounded-lg text-[9.5px] font-black uppercase tracking-wider flex items-center gap-1 transition-all cursor-pointer ${
+                              s.featured_on_home
+                                ? 'bg-gradient-to-r from-purple-500 to-emerald-400 text-black shadow-[0_0_12px_rgba(168,85,247,0.45)] border border-purple-300'
+                                : 'bg-white/5 hover:bg-white/10 text-white/55 hover:text-white border border-white/10'
+                            }`}
+                            title={s.featured_on_home ? 'Shown on Home Page Free Section (Click to Remove)' : 'Click to Add this series to Home Page Free Section'}
                           >
-                            <Edit2 size={13} />
+                            <Sparkles size={10} className={s.featured_on_home ? 'text-black' : 'text-white/40'} />
+                            <span>{s.featured_on_home ? 'ON HOME' : 'Add to Home'}</span>
                           </button>
-                          <button
-                            onClick={() => handleDeleteSeriesClick(s.id)}
-                            className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-white/70 hover:text-rose-400 cursor-pointer"
-                            title="Delete Series"
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => handleEditSeriesClick(s)}
+                              className="p-1.5 rounded-lg bg-white/5 hover:bg-purple-500/20 text-white/70 hover:text-purple-400 cursor-pointer"
+                              title="Edit Series"
+                            >
+                              <Edit2 size={13} />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteSeriesClick(s.id)}
+                              className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-white/70 hover:text-rose-400 cursor-pointer"
+                              title="Delete Series"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -2869,7 +3186,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     />
                     <div className="flex items-center gap-1.5">
                       <Sparkles size={14} className="text-amber-400 animate-pulse" />
-                      <span className="text-xs font-bold text-white">Feature on Home Screen (Show Above Trending)</span>
+                      <span className="text-xs font-bold text-white">Add to Home Page (Show in Free Section)</span>
                     </div>
                   </label>
                   <label className="flex items-center gap-2 cursor-pointer select-none">
