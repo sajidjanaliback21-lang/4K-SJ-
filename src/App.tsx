@@ -110,6 +110,48 @@ const getMediaPosterUrl = (item: any): string => {
   return item.posterUrl || item.poster_url || item.stream_icon || item.cover || item.poster_path || '';
 };
 
+const getYouTubeTrailerInfo = (rawUrl?: string | null): { embedUrl: string; watchUrl: string } | null => {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    let videoId: string | null = null;
+
+    if (host === 'youtu.be') {
+      videoId = parsed.pathname.split('/').filter(Boolean)[0] || null;
+    } else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtube-nocookie.com') {
+      if (parsed.pathname.startsWith('/embed/')) {
+        videoId = parsed.pathname.split('/embed/')[1]?.split('/')[0] || null;
+      } else if (parsed.pathname.startsWith('/shorts/')) {
+        videoId = parsed.pathname.split('/shorts/')[1]?.split('/')[0] || null;
+      } else if (parsed.pathname === '/watch') {
+        videoId = parsed.searchParams.get('v');
+      }
+    }
+
+    if (videoId && /^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) {
+      return {
+        embedUrl: `https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0&modestbranding=1&playsinline=1`,
+        watchUrl: `https://www.youtube.com/watch?v=${videoId}`,
+      };
+    }
+
+    return {
+      embedUrl: parsed.toString(),
+      watchUrl: parsed.toString(),
+    };
+  } catch {
+    return null;
+  }
+};
+
 const MediaPosterImage = ({ 
   src, 
   alt, 
@@ -1600,13 +1642,24 @@ export default function App() {
   const [webPlayTitle, setWebPlayTitle] = useState('');
   const [playingEpisode, setPlayingEpisode] = useState<any>(null);
 
+  const trailerInfo = useMemo(() => getYouTubeTrailerInfo(playingTrailerUrl), [playingTrailerUrl]);
+
+  const handleOpenTrailer = useCallback((rawUrl?: string | null) => {
+    const info = getYouTubeTrailerInfo(rawUrl);
+    if (!info) {
+      setPlayingTrailerUrl(null);
+      return;
+    }
+    setPlayingTrailerUrl(info.watchUrl);
+  }, []);
+
   const isAnyOverlayActive = Boolean(
     selectedItem ||
     selectedFreeMovie ||
     selectedFreeSeries ||
     selectedLiveEvent ||
     showWebPlayer ||
-    playingTrailerUrl ||
+    trailerInfo ||
     showDownloadConfirm ||
     showRegionModal ||
     showRefreshConfirm ||
@@ -8339,7 +8392,8 @@ export default function App() {
                       {tmdbDetails?.trailer_url && (
                         <div className="pt-1.5 select-none">
                           <button 
-                            onClick={() => setPlayingTrailerUrl(tmdbDetails.trailer_url || null)}
+                            type="button"
+                            onClick={() => handleOpenTrailer(tmdbDetails.trailer_url)}
                             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-full font-bold text-[10px] transition-all hover:scale-105 active:scale-95 shadow-[0_0_15px_rgba(220,38,38,0.4)] cursor-pointer"
                           >
                             <Youtube size={14} className="fill-white text-white" />
@@ -8630,7 +8684,8 @@ export default function App() {
                         {tmdbDetails?.trailer_url && (
                           <div className="pt-1 select-none">
                             <button 
-                              onClick={() => setPlayingTrailerUrl(tmdbDetails.trailer_url || null)}
+                              type="button"
+                              onClick={() => handleOpenTrailer(tmdbDetails.trailer_url)}
                               className="inline-flex items-center gap-1.5 px-3 py-1 bg-red-600 hover:bg-red-500 text-white rounded-full font-bold text-xs transition-all hover:scale-105 active:scale-95 shadow-[0_0_15px_rgba(220,38,38,0.4)] cursor-pointer"
                             >
                               <Youtube size={12} className="fill-white text-white" />
@@ -10780,7 +10835,8 @@ export default function App() {
                     {tmdbDetails?.trailer_url && (
                       <div className="pt-1.5 md:pt-2 select-none">
                         <button 
-                          onClick={() => setPlayingTrailerUrl(tmdbDetails.trailer_url || null)}
+                          type="button"
+                          onClick={() => handleOpenTrailer(tmdbDetails.trailer_url)}
                           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-full font-bold text-[10px] md:text-xs transition-all hover:scale-105 active:scale-95 shadow-[0_0_15px_rgba(220,38,38,0.4)] cursor-pointer"
                         >
                           <Youtube size={14} className="fill-white text-white" />
@@ -11533,7 +11589,8 @@ export default function App() {
                       )}
                       {tmdbDetails?.trailer_url && (
                         <button 
-                          onClick={() => setPlayingTrailerUrl(tmdbDetails.trailer_url || null)}
+                          type="button"
+                          onClick={() => handleOpenTrailer(tmdbDetails.trailer_url)}
                           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-full font-bold text-[10px] md:text-xs transition-all hover:scale-105 active:scale-95 shadow-[0_0_15px_rgba(220,38,38,0.4)] cursor-pointer whitespace-nowrap"
                         >
                           <Youtube size={14} className="fill-white text-white" />
@@ -12408,6 +12465,100 @@ export default function App() {
               </div>
             </motion.div>
           </div>
+        )}
+      </AnimatePresence>
+
+      {/* Official Trailer Overlay Modal */}
+      <AnimatePresence>
+        {trailerInfo && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={() => setPlayingTrailerUrl(null)}
+            className="fixed inset-0 z-[300] flex items-center justify-center p-3 sm:p-6 bg-black/90 backdrop-blur-md overscroll-contain"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Official Trailer Player"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={{ duration: 0.22, ease: 'easeOut' }}
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-full max-w-4xl bg-[#070b14] border border-white/15 rounded-2xl overflow-hidden shadow-[0_25px_70px_rgba(0,0,0,0.85)]"
+            >
+              {/* Trailer Header */}
+              <div className="flex items-center justify-between gap-3 px-4 py-3 bg-gradient-to-r from-red-950/50 via-[#0b1120] to-[#0b1120] border-b border-white/10">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-red-600/20 border border-red-500/40 flex items-center justify-center shrink-0">
+                    <Youtube size={16} className="text-red-500 fill-red-500/30" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-red-400 leading-none mb-0.5">
+                      Official Trailer
+                    </p>
+                    <h3 className="text-xs sm:text-sm font-bold text-white truncate">
+                      {tmdbDetails?.title ||
+                        tmdbDetails?.name ||
+                        selectedFreeMovie?.name ||
+                        selectedFreeSeries?.name ||
+                        (selectedItem && 'name' in selectedItem ? selectedItem.name : '') ||
+                        'Trailer Preview'}
+                    </h3>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={trailerInfo.watchUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-semibold text-white transition-colors"
+                  >
+                    <ExternalLink size={13} />
+                    <span>Open on YouTube</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setPlayingTrailerUrl(null)}
+                    aria-label="Close trailer"
+                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/10 hover:bg-red-600 border border-white/15 hover:border-red-500 flex items-center justify-center text-white transition-colors cursor-pointer"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Video Frame */}
+              <div className="relative w-full aspect-video bg-black">
+                <iframe
+                  src={trailerInfo.embedUrl}
+                  title="Official Trailer"
+                  className="w-full h-full border-0"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  allowFullScreen
+                />
+              </div>
+
+              {/* Mobile Footer Fallback Link */}
+              <div className="flex sm:hidden items-center justify-between gap-2 px-4 py-2.5 bg-black/70 border-t border-white/10 text-[11px] text-white/60">
+                <span>Video not playing?</span>
+                <a
+                  href={trailerInfo.watchUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-600/20 border border-red-500/40 text-red-300 font-semibold"
+                >
+                  <ExternalLink size={12} />
+                  <span>Open YouTube</span>
+                </a>
+              </div>
+            </motion.div>
+          </motion.div>
         )}
       </AnimatePresence>
 
