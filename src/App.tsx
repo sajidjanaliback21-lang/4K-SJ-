@@ -1100,18 +1100,66 @@ export default function App() {
   const [selectedFreeSeries, setSelectedFreeSeries] = useState<any>(null);
   const [playingFreeMovie, setPlayingFreeMovie] = useState<any | null>(null);
   const [playingFreeSeries, setPlayingFreeSeries] = useState<any | null>(null);
-  const [freeMovies, setFreeMovies] = useState<any[]>([]);
-  const [freeSeries, setFreeSeries] = useState<any[]>([]);
-  const [isMoviesLoading, setIsMoviesLoading] = useState(true);
-  const [isSeriesLoading, setIsSeriesLoading] = useState(true);
+  const [freeMovies, setFreeMovies] = useState<any[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const saved = localStorage.getItem('cache_free_movies_v1');
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [freeSeries, setFreeSeries] = useState<any[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const saved = localStorage.getItem('cache_free_series_v1');
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [isMoviesLoading, setIsMoviesLoading] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return !localStorage.getItem('cache_free_movies_v1');
+    } catch {
+      return true;
+    }
+  });
+  const [isSeriesLoading, setIsSeriesLoading] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return !localStorage.getItem('cache_free_series_v1');
+    } catch {
+      return true;
+    }
+  });
   const [editingMovieId, setEditingMovieId] = useState<string | null>(null);
   const [editingSeriesId, setEditingSeriesId] = useState<string | null>(null);
 
   const [selectedLiveEvent, setSelectedLiveEvent] = useState<any>(null);
   const [playingLiveEvent, setPlayingLiveEvent] = useState<any | null>(null);
   const [selectedLiveEventChannel, setSelectedLiveEventChannel] = useState<any | null>(null);
-  const [liveEvents, setLiveEvents] = useState<any[]>([]);
-  const [isLiveEventsLoading, setIsLiveEventsLoading] = useState(true);
+  const [liveEvents, setLiveEvents] = useState<any[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const saved = localStorage.getItem('cache_live_events_v1');
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [isLiveEventsLoading, setIsLiveEventsLoading] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return !localStorage.getItem('cache_live_events_v1');
+    } catch {
+      return true;
+    }
+  });
   const [editingLiveEventId, setEditingLiveEventId] = useState<string | null>(null);
 
   // Smart tick to auto-unlock upcoming movies/series (and auto-hide expired ones) at the exact scheduled timestamp without 1s root polling
@@ -1206,20 +1254,33 @@ export default function App() {
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(false);
   const [showAdminLogin, setShowAdminLogin] = useState(false);
   const [adminPassword, setAdminPassword] = useState('');
-  const [appSettings, setAppSettings] = useState({
-    free_movies_enabled: true,
-    free_series_enabled: true,
-    live_events_enabled: true,
-    anti_popup_enabled: true,
-    free_movies_title: 'FREE CINEMA',
-    free_series_title: 'WEB SERIES',
-    live_events_title: 'LIVE EVENTS',
-    default_server_url: '',
-    default_download_url: '',
-    default_app_download_url: '',
-    default_proxy_url: 'https://lb3.hdsj.store:2053/?url=',
-    whatsapp_group_link: 'https://chat.whatsapp.com/I1UPXfxwMDR6XhG1DNg2lE',
-    whatsapp_channel_link: 'https://whatsapp.com/channel/0029Vb31L8R1CYoUoJAC8A28'
+  const [appSettings, setAppSettings] = useState(() => {
+    const defaults = {
+      free_movies_enabled: true,
+      free_series_enabled: true,
+      live_events_enabled: true,
+      anti_popup_enabled: true,
+      free_movies_title: 'FREE CINEMA',
+      free_series_title: 'WEB SERIES',
+      live_events_title: 'LIVE EVENTS',
+      default_server_url: '',
+      default_download_url: '',
+      default_app_download_url: '',
+      default_proxy_url: 'https://lb3.hdsj.store:2053/?url=',
+      whatsapp_group_link: 'https://chat.whatsapp.com/I1UPXfxwMDR6XhG1DNg2lE',
+      whatsapp_channel_link: 'https://whatsapp.com/channel/0029Vb31L8R1CYoUoJAC8A28'
+    };
+    if (typeof window === 'undefined') return defaults;
+    try {
+      const saved = localStorage.getItem('cache_app_settings_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') {
+          return { ...defaults, ...parsed };
+        }
+      }
+    } catch {}
+    return defaults;
   });
   const [newAppSettings, setNewAppSettings] = useState(appSettings);
 
@@ -2073,6 +2134,9 @@ export default function App() {
         setAppSettings(updated);
         setNewAppSettings(updated);
         if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem('cache_app_settings_v1', JSON.stringify(updated));
+          } catch {}
           (window as any).appSettingsDefaultServerUrl = updated.default_server_url || '';
           (window as any).appSettingsDefaultProxyUrl = updated.default_proxy_url || 'https://lb3.hdsj.store:2053/?url=';
         }
@@ -2141,6 +2205,9 @@ export default function App() {
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const movies = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       setFreeMovies(movies);
+      try {
+        localStorage.setItem('cache_free_movies_v1', JSON.stringify(movies));
+      } catch {}
       setIsMoviesLoading(false);
     }, (error) => {
       console.error("Firestore Error (Free Movies):", error);
@@ -2158,6 +2225,9 @@ export default function App() {
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const series = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       setFreeSeries(series);
+      try {
+        localStorage.setItem('cache_free_series_v1', JSON.stringify(series));
+      } catch {}
       setIsSeriesLoading(false);
     }, (error) => {
       console.error("Firestore Error (Free Series):", error);
@@ -2175,6 +2245,9 @@ export default function App() {
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const dbEvents = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       setLiveEvents(dbEvents);
+      try {
+        localStorage.setItem('cache_live_events_v1', JSON.stringify(dbEvents));
+      } catch {}
       setIsLiveEventsLoading(false);
     }, (error) => {
       console.error("Firestore Error (Live Events):", error);
@@ -5460,18 +5533,6 @@ export default function App() {
               </button>
             )}
 
-            {/* Refresh / Update Content Button (Desktop: 24/7 Auto-Update + Manual) */}
-            <button 
-              onClick={() => setShowRefreshConfirm(true)}
-              disabled={isRefreshingContent}
-              className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-400 hover:text-cyan-300 transition-all hover:scale-105 active:scale-95 cursor-pointer shrink-0 shadow-sm shadow-cyan-500/10 disabled:opacity-50 text-xs font-bold"
-              title={`24/7 Auto-Update Active (Every 5 mins) | Last Updated: ${lastDataUpdatedTime.toLocaleTimeString()}`}
-            >
-              <RefreshCw size={14} className={cn("transition-transform shrink-0", isRefreshingContent && "animate-spin text-cyan-300")} />
-              <span className="hidden xl:inline text-[11px] font-black uppercase tracking-wider">Update Data</span>
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" title="24/7 Auto-Sync Active (5 min)" />
-            </button>
-
           </nav>
         </div>
 
@@ -5505,76 +5566,6 @@ export default function App() {
               <MessageSquarePlus size={16} />
             </button>
           )}
-
-          {/* Mobile Refresh Content Button */}
-          <button 
-            onClick={() => setShowRefreshConfirm(true)}
-            disabled={isRefreshingContent}
-            className="md:hidden flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-cyan-500/15 border border-cyan-500/40 text-cyan-400 hover:bg-cyan-500/25 transition-all cursor-pointer shrink-0 disabled:opacity-50"
-            title={`24/7 Auto-Update Active (Every 5m) | Last: ${lastDataUpdatedTime.toLocaleTimeString()}`}
-          >
-            <RefreshCw size={15} className={cn("transition-transform", isRefreshingContent && "animate-spin text-cyan-300")} />
-          </button>
-          <AnimatePresence initial={false} mode="wait">
-            {!isSearchOpen ? (
-              <motion.button 
-                key="search-trigger-btn"
-                type="button"
-                onClick={() => setIsSearchOpen(true)}
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.9, opacity: 0 }}
-                transition={{ duration: 0.15 }}
-                className="w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 rounded-full bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-black flex items-center justify-center transition-all hover:scale-105 active:scale-95 shadow-md shadow-cyan-500/20 cursor-pointer shrink-0"
-                title="Search Movies, Series & Live TV"
-              >
-                <Search size={16} className="stroke-[2.5] sm:w-4 sm:h-4 md:w-5 md:h-5" />
-              </motion.button>
-            ) : (
-              <motion.form 
-                key="search-input-form"
-                onSubmit={handleExecuteSearch} 
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                transition={{ duration: 0.15, ease: "easeOut" }}
-                className="flex items-center gap-1.5 sm:gap-2 bg-slate-900/95 border border-cyan-500/50 rounded-full h-8 sm:h-9 md:h-10 px-2.5 sm:px-3 shadow-lg shadow-cyan-500/20 max-w-full overflow-hidden shrink"
-              >
-                <Search size={15} className="text-cyan-400 shrink-0 pointer-events-none" />
-                <input 
-                  type="text"
-                  autoFocus
-                  placeholder="Search movies, series..."
-                  value={searchQuery}
-                  onChange={(e) => handleSearchChange(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      handleExecuteSearch(e);
-                    }
-                  }}
-                  className="bg-transparent text-xs md:text-sm text-white placeholder:text-white/40 focus:outline-none w-28 xs:w-36 sm:w-52 md:w-64 min-w-0"
-                />
-                <button 
-                  type="submit"
-                  className="bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-black font-extrabold px-2.5 sm:px-3 py-1 rounded-full text-xs transition-all hover:scale-105 active:scale-95 shrink-0 cursor-pointer flex items-center gap-1 shadow-sm h-6 sm:h-7"
-                >
-                  <Search size={12} className="stroke-[2.5]" />
-                  <span className="hidden sm:inline">Search</span>
-                </button>
-                <button 
-                  type="button"
-                  onClick={() => {
-                    setIsSearchOpen(false);
-                    handleClearSearch();
-                  }}
-                  className="p-1 text-white/50 hover:text-white hover:bg-white/10 rounded-full transition-all cursor-pointer shrink-0"
-                  title="Close Search Bar"
-                >
-                  <X size={15} />
-                </button>
-              </motion.form>
-            )}
-          </AnimatePresence>
           
           {isLoggedIn ? (
             <div className="flex items-center gap-2 md:gap-3">
